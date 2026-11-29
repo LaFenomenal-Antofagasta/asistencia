@@ -363,6 +363,18 @@
     await run(cargar);
   }
 
+  // Encabezados fijos también cuando baja la PÁGINA (el sticky de CSS solo cubre el desplazamiento dentro de la caja):
+  // si la caja se esconde bajo la barra superior, la fila de títulos baja lo mismo, sin pasarse de la última fila.
+  function fijarTitulos() {
+    const barra = document.querySelector('.top'); const tope = barra ? barra.getBoundingClientRect().bottom : 0;
+    document.querySelectorAll('.scroll thead').forEach(th => {
+      const caja = th.closest('.scroll').getBoundingClientRect();
+      const d = Math.max(0, Math.min(tope - caja.top, caja.height - th.offsetHeight * 2));
+      th.querySelectorAll('th').forEach(c => { c.style.transform = d ? `translateY(${d}px)` : ''; });
+    });
+  }
+  addEventListener('scroll', fijarTitulos, { passive: true }); addEventListener('resize', fijarTitulos);
+
   // ---------- CONSUMOS ----------
   // 009: se anota el precio de carta; cada consumo trae su % de descuento. Se redondea una vez sobre la suma, como la base.
   const conDcto = rs => Math.round(rs.reduce((a, r) => a + r.monto * (100 - Number(r.descuento_pct || 0)), 0) / 100);
