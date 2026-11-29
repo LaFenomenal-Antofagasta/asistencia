@@ -39,6 +39,8 @@ input:focus,select:focus,button:focus-visible{outline:3px solid color-mix(in srg
 .nav button[aria-current="page"]{color:var(--primary);font-weight:700;box-shadow:inset 0 3px 0 var(--accent)}
 .msg{padding:10px 12px;border-radius:10px;margin:0 0 10px;background:#eef0f4}
 .msg.err{background:#fde7e5;color:var(--bad)} .msg.ok{background:#e3f4ea;color:var(--ok)}
+.msg.aviso{background:#fdf0dc;color:#7a3d00;border:1.5px solid var(--warn)} /* 011: licencia que termina */
+.card.con-licencia{border-left:5px solid var(--warn)}
 .empresa-btn{display:block;width:100%;text-align:left;font-size:1.15rem;padding:20px;margin:0 0 12px;border-radius:var(--radius);border:1.5px solid var(--line);background:#fff;cursor:pointer;min-height:72px}
 .empresa-btn:hover{border-color:var(--primary)}
 .login{max-width:380px;margin:12vh auto 0;padding:0 18px}

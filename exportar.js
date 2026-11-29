@@ -57,7 +57,7 @@
     ['Jornada', f => (f.estado === 'art22' ? 'art. 22' : f.horas_semanales == null ? 'sin contrato' : (f.tipo_jornada === 'part_time' ? 'part time ' : '') + Number(f.horas_semanales) + ' h'), 14],
     ['Sueldo base contrato', f => si(f, f.sueldo_base), 14], ['Días a pagar', f => n(f.dias_pagados), 9], ['Ausencias', f => n(f.ausencias), 9], ['Licencias', f => n(f.licencias), 9],
     ['Horas extra', f => horas(f.min_extra_aprobados), 9], ['Horas mes anterior', f => horas(f.min_mes_anterior), 10],
-    ['Domingos', f => n(f.n_domingos), 9], ['Turnos extra', f => Number(f.turnos_extra) + Number(f.turnos_finde), 9],
+    ['Horas feriado', f => horas(f.min_feriado), 9], ['Domingos', f => n(f.n_domingos), 9], ['Turnos extra', f => Number(f.turnos_extra) + Number(f.turnos_finde), 9],
     ['Sueldo base del mes', f => si(f, f.base_mes), 14], ['Pago horas extra', f => si(f, f.pago_horas_extra), 13], ['Pago domingos', f => si(f, f.pago_domingos), 13],
     ['Pago turnos', f => n(f.pago_turnos), 12], ['Bonos fijos', f => n(f.bonos_fijos_mes), 12], ['Bonos variables', f => n(f.bonos_variables), 12],
     ['Colación', f => si(f, f.colacion_mes), 12], ['Movilización', f => si(f, f.movilizacion_mes), 12],

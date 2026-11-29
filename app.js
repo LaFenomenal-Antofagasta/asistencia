@@ -67,6 +67,12 @@
     return dv === m[4].toUpperCase();
   }
 
+  // ---------- aviso de licencia que termina (011): un día antes y el último día ----------
+  const licenciasHoy = emp => ok(sb.rpc('licencias_hoy', { p_empresa: emp })).catch(() => []);
+  const avisosLicencia = (lics, ger, empresa) => lics.filter(l => l.dias_restantes <= 1).map(l => h('div', { class: 'msg aviso aviso-licencia', role: 'alert' },
+    h('strong', {}, `${empresa ? empresa + ': ' : ''}la licencia de ${l.nombre} termina ${l.dias_restantes === 0 ? 'HOY' : 'MAÑANA'} (${dmy(l.termino)}). `),
+    'Pregúntale si sigue con licencia o vuelve a trabajar. ' + (ger ? `Si sigue, regístrala en Novedades con inicio ${dmy(masDias(l.termino, 1))}.` : 'Si sigue, avisa a Daniela para que la registre.')));
+
   // ---------- sesión ----------
   async function iniciar() {
     sb.auth.onAuthStateChange(ev => { if (ev === 'SIGNED_OUT') { document.getElementById('imprimir')?.remove(); S.perfil = null; S.empresa = null; pantallaLogin(); } });
@@ -114,8 +120,10 @@
   }
   function pantallaElegirEmpresa() {
     document.body.className = '';
+    const avisos = h('div');
+    Promise.all(S.empresas.map(async e => avisosLicencia(await licenciasHoy(e.id), true, e.nombre))).then(a => fill(avisos, a));
     fill($app, h('div', { class: 'login' },
-      h('h1', { style: 'font-size:1.3rem' }, 'Hola, ' + S.perfil.nombre), h('p', { class: 'muted' }, '¿Con qué empresa quieres trabajar?'),
+      h('h1', { style: 'font-size:1.3rem' }, 'Hola, ' + S.perfil.nombre), avisos, h('p', { class: 'muted' }, '¿Con qué empresa quieres trabajar?'),
       S.empresas.map(e => h('button', { class: 'empresa-btn', onclick: () => { S.empresa = e; sessionStorage.setItem('emp', String(e.id)); S.tab = 'novedades'; mostrar(); } }, e.nombre)),
       h('button', { class: 'btn sec', onclick: salir }, 'Salir')));
   }
@@ -162,13 +170,14 @@
     const cerrar = () => fill(zona);
     const selPersona = id => h('select', { id }, h('option', { value: '' }, 'Elegir persona…'), trab.map(t => h('option', { value: t.id }, t.nombre)));
     async function cargar() {
-      const [pn, tr, pa] = await Promise.all([
+      const [pn, tr, pa, lh] = await Promise.all([
         ok(sb.rpc('panel_novedades', { p_empresa: S.empresa.id })),
         ok(sb.from('trabajadores').select('id,nombre').eq('empresa_id', S.empresa.id).eq('activo', true).order('nombre')),
-        ok(sb.from('parametros').select('*').eq('empresa_id', S.empresa.id).maybeSingle())]);
+        ok(sb.from('parametros').select('*').eq('empresa_id', S.empresa.id).maybeSingle()),
+        licenciasHoy(S.empresa.id)]);
       trab = tr; par = pa;
       const a1 = par ? par.aviso_plazo_dias_1 : 30, a2 = par ? par.aviso_plazo_dias_2 : 7;
-      fill(cuerpo,
+      fill(cuerpo, avisosLicencia(lh, true),
         h('div', { class: 'card', id: 'b-licencias' },
           h('div', { class: 'row' }, h('h3', { class: 'grow' }, `Licencias vigentes (${pn.licencias.length})`), h('button', { class: 'btn sm', onclick: formLicencia }, 'Registrar licencia')),
           pn.licencias.length ? pn.licencias.map(l => h('div', { class: 'item' }, h('strong', {}, l.nombre),
@@ -214,10 +223,10 @@
         btn.disabled = true;
         run(async () => {
           await ok(sb.from('licencias').insert({ trabajador_id: sel.value, inicio: ini.value, dias: n, folio: folio.value.trim() || null }));
-          aviso(`Licencia guardada: termina el ${dmy(terminoLicencia(ini.value, n))}.`, false); cerrar(); await cargar();
+          aviso(`Licencia guardada: ${n} día${n === 1 ? '' : 's'} marcado${n === 1 ? '' : 's'} como licencia; termina el ${dmy(terminoLicencia(ini.value, n))}.`, false); cerrar(); await cargar();
         }).finally(() => { btn.disabled = false; });
       } }, h('h3', {}, 'Registrar licencia'),
-        h('p', { class: 'muted' }, 'Inicio + días otorgados (días corridos). Una extensión se registra como otra licencia que empieza el día siguiente al término.'),
+        h('p', { class: 'muted' }, 'Inicio + días otorgados (días corridos). Al guardar, todos esos días quedan marcados como licencia (reemplaza Asistió o Ausente) y se avisa un día antes del término. Una extensión es otra licencia que empieza el día siguiente. Revisa bien: desde la app no se puede cambiar ni borrar.'),
         h('div', { class: 'field' }, h('label', { for: 'lp' }, 'Persona *'), sel), h('div', { class: 'field' }, h('label', { for: 'li' }, 'Inicio *'), ini),
         h('div', { class: 'field' }, h('label', { for: 'ld' }, 'Días otorgados *'), dias), h('div', { class: 'field' }, h('label', { for: 'lf' }, 'Folio'), folio), fin,
         h('div', { class: 'row' }, btn, h('button', { class: 'btn sec', type: 'button', onclick: cerrar }, 'Cancelar'))));
@@ -284,11 +293,12 @@
         : h('h2', {}, 'Hoy, ' + fechaLarga(fecha)),
       esDomingo(fecha) && h('p', { class: 'msg', id: 'aviso-domingo' }, 'Domingo: cada «Asistió» de este día paga el recargo de domingo automáticamente (no hay que aprobarlo). El part time no lleva recargo.'),
       lista);
-    let edit = null, trab = [], regs = [], montos = [], vts = [];
+    let edit = null, trab = [], regs = [], montos = [], vts = [], lics = [];
     async function cargar() {
       [trab, regs] = await Promise.all([
         ok(sb.from('trabajadores').select('*').eq('empresa_id', S.empresa.id).eq('activo', true).order('nombre')),
         ok(sb.from('registros').select('*').eq('empresa_id', S.empresa.id).eq('fecha', fecha))]);
+      lics = fecha === hoy() ? await licenciasHoy(S.empresa.id) : [];
       if (esGer()) {
         const ids = regs.filter(r => r.criterio === 'turno_extra').map(r => r.id);
         [montos, vts] = await Promise.all([ids.length ? ok(sb.from('montos_turno').select('*').in('registro_id', ids)) : [],
@@ -341,19 +351,26 @@
     }
     function pintar() {
       const marcados = trab.filter(t => EXCL.some(c => get(t.id, c))).length;
-      fill(lista, 
+      fill(lista, avisosLicencia(lics, esGer()),
         h('p', { class: 'muted' }, trab.length ? `${marcados} de ${trab.length} con estado marcado` + (marcados < trab.length ? ` · faltan ${trab.length - marcados}` : ' · completo') : 'No hay personal cargado en esta empresa.'),
         trab.map(t => {
           const estado = EXCL.find(c => get(t.id, c));
           const he = get(t.id, 'hora_extra'), fe = get(t.id, 'feriado');
           const chip = (label, pressed, fn, cls) => h('button', { class: 'chip ' + (cls || ''), 'aria-pressed': pressed ? 'true' : 'false', onclick: fn }, label);
+          // Licencia registrada (o marcada antes, para la encargada): nada que anotar
+          const lic = get(t.id, 'licencia'), vig = lics.find(l => l.trabajador_id === t.id);
+          if (lic && (lic.licencia_id || !esGer())) return h('div', { class: 'card con-licencia' },
+            h('div', { class: 'row' }, h('div', { class: 'grow' }, h('h3', {}, t.nombre), t.cargo && h('span', { class: 'muted' }, t.cargo)),
+              h('span', { class: 'badge warn' }, 'Licencia' + (vig ? ' hasta el ' + dmy(vig.termino) : ''))),
+            h('p', { class: 'muted' }, 'Con licencia registrada: no hay que marcar nada.'));
           return h('div', { class: 'card' },
             h('div', { class: 'row' }, h('div', { class: 'grow' }, h('h3', {}, t.nombre), t.cargo && h('span', { class: 'muted' }, t.cargo)),
               he && h('span', { class: 'badge ' + (he.aprobado === true ? 'ok' : he.aprobado === false ? 'bad' : 'warn') }, 'extra ' + (he.aprobado === true ? 'aprobada' : he.aprobado === false ? 'rechazada' : 'pendiente'))),
             h('div', { class: 'chips' },
               chip('Asistió', estado === 'asistencia', () => marcar(t.id, 'asistencia', estado !== 'asistencia'), 's-asistencia'),
               chip('Ausente', estado === 'ausencia', () => marcar(t.id, 'ausencia', estado !== 'ausencia'), 's-ausencia'),
-              chip('Licencia', estado === 'licencia', () => marcar(t.id, 'licencia', estado !== 'licencia'), 's-licencia'),
+              // «Licencia» ya no se marca a mano (se registra en Novedades): solo queda para quitar una marca antigua
+              estado === 'licencia' && chip('Licencia', true, () => marcar(t.id, 'licencia', false), 's-licencia'),
               chip('Turno extra', !!get(t.id, 'turno_extra'), () => marcar(t.id, 'turno_extra', !get(t.id, 'turno_extra'))),
               chip('Hora extra' + (he ? ' · ' + fmtMin(he.minutos) : ''), !!he, () => { edit = edit && edit.tid === t.id && edit.c === 'hora_extra' ? null : { tid: t.id, c: 'hora_extra' }; pintar(); }),
               chip('Feriado' + (fe ? ' · ' + fmtMin(fe.minutos) : ''), !!fe, () => { edit = edit && edit.tid === t.id && edit.c === 'feriado' ? null : { tid: t.id, c: 'feriado' }; pintar(); })),
@@ -640,18 +657,18 @@
         h('h2', {}, 'Resumen del mes'),
         h('p', { id: 'periodo' }, h('strong', {}, `Periodo: ${dmy(per.desde)} al ${dmy(per.hasta)}`), h('span', { class: 'muted' }, ' · lo posterior entra en el mes siguiente')),
         h('div', { class: 'scroll' }, h('table', {},
-          h('thead', {}, h('tr', {}, ['Persona', 'Estado', 'Jornada', 'Días pag.', 'Asist.', 'Aus.', 'Lic.', 'Base mes', 'Valor hora', 'Extra aprob.', 'Extra mes ant.', 'Extra pend.', 'Pago extra', 'Domingos', 'Pago dom.',
+          h('thead', {}, h('tr', {}, ['Persona', 'Estado', 'Jornada', 'Días pag.', 'Asist.', 'Aus.', 'Lic.', 'Base mes', 'Valor hora', 'Extra aprob.', 'Extra mes ant.', 'Extra pend.', 'Pago extra', 'Horas feriado', 'Domingos', 'Pago dom.',
             'Colación', 'Movil.', 'Bonos fijos', 'Bonos var.', 'Turnos', 'Pago turnos', 'Consumo', 'Consumo sin desc.', '% sueldo', 'Anticipos', 'Cuotas prést.', 'Otros desc.'].map(x => h('th', {}, x)))),
           h('tbody', {}, res.map(r => h('tr', {}, h('td', {}, r.nombre), h('td', {}, estado(r)), h('td', {}, jornada(r)), h('td', {}, r.dias_pagados ?? '—'),
             h('td', {}, r.dias_asistencia), h('td', {}, r.ausencias), h('td', {}, r.licencias),
             h('td', {}, plata(r, 'base_mes')), h('td', {}, plata(r, 'valor_hora', clp2)),
-            h('td', {}, fmtMin(r.min_extra_aprobados)), h('td', {}, fmtMin(r.min_mes_anterior)), h('td', {}, fmtMin(r.min_extra_pendientes)), h('td', {}, plata(r, 'pago_horas_extra')),
+            h('td', {}, fmtMin(r.min_extra_aprobados)), h('td', {}, fmtMin(r.min_mes_anterior)), h('td', {}, fmtMin(r.min_extra_pendientes)), h('td', {}, plata(r, 'pago_horas_extra')), h('td', {}, fmtMin(r.min_feriado)),
             h('td', {}, String(r.n_domingos ?? 0)), h('td', {}, r.tipo_jornada === 'part_time' && Number(r.pago_domingos) === 0 ? h('span', { class: 'muted' }, 'no aplica') : plata(r, 'pago_domingos')),
             h('td', {}, plata(r, 'colacion_mes')), h('td', {}, plata(r, 'movilizacion_mes')), h('td', {}, clp(r.bonos_fijos_mes)), h('td', {}, clp(r.bonos_variables)),
             h('td', {}, Number(r.turnos_extra) + Number(r.turnos_finde)), h('td', {}, clp(r.pago_turnos)), h('td', {}, clp(r.consumo)), h('td', {}, clp(r.consumo_no_descontado)),
             h('td', { style: r.consumo_pct_sueldo > tope ? 'color:var(--bad);font-weight:700' : '' }, r.consumo_pct_sueldo == null ? '—' : r.consumo_pct_sueldo + '%'),
             h('td', {}, clp(r.anticipos)), h('td', {}, clp(r.cuotas_prestamo)), h('td', {}, clp(r.otros_descuentos))))))),
-        h('p', { class: 'muted' }, `Consumo sobre ${tope}% del sueldo se marca en rojo (tope por confirmar con el contador). Esto no es el sueldo líquido: no incluye AFP, salud, impuesto ni gratificación. Art. 22: sin valor hora, horas extra ni domingos. Domingos: cada día con asistencia en domingo se paga (por calendario, sin aprobación), salvo al part time. Pago extra incluye las horas del mes anterior. Asistencia, horas, turnos y consumos se cuentan por el periodo de corte; bonos, anticipos y cuotas, por el mes. «Consumo» es lo que se descuenta; «sin desc.» se anota y no se descuenta. Bonos fijos y variables van en columnas separadas: no se suman entre sí.`),
+        h('p', { class: 'muted' }, `Consumo sobre ${tope}% del sueldo se marca en rojo (tope por confirmar con el contador). Esto no es el sueldo líquido: no incluye AFP, salud, impuesto ni gratificación. Art. 22: sin valor hora, horas extra ni domingos. Domingos: cada día con asistencia en domingo se paga (por calendario, sin aprobación), salvo al part time. Pago extra incluye las horas del mes anterior. Horas feriado: las trabajadas en feriado; van al contador, la app no calcula su pago. Asistencia, horas, turnos y consumos se cuentan por el periodo de corte; bonos, anticipos y cuotas, por el mes. «Consumo» es lo que se descuenta; «sin desc.» se anota y no se descuenta. Bonos fijos y variables van en columnas separadas: no se suman entre sí.`),
         formHorasAnt(trab, ini, hant), formBono(trab, ini, fin, bfs, bvs), formMov(trab, ini), formTurno(vt));
     }
     // Horas que no alcanzaron a entrar en el corte anterior: un total por persona, que se paga en el mes elegido (006)
