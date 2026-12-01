@@ -39,6 +39,11 @@
   const mesPago = par => { const ym = hoy().slice(0, 7), sig = primeroMesSig(ym + '-01');
     return par && Number(hoy().slice(8)) > Number(par.dia_corte) && sig >= par.primer_mes_corte ? sig.slice(0, 7) : ym; };
   const esGer = () => !!S.perfil && ['admin', 'gerente'].includes(S.perfil.rol);
+  // 012: la cajera puede anotar días atrasados desde la fecha que diga la base. Sin la 012 aplicada: solo hoy.
+  async function desdeCajera() { const { data, error } = await sb.rpc('desde_encargada', { p_empresa: S.empresa.id }); return !error && data ? data : hoy(); }
+  const fechaCl = ts => new Date(ts).toLocaleDateString('en-CA', { timeZone: 'America/Santiago' });
+  // anotado desde la app un día posterior al que corresponde (las cargas por SQL no tienen autor)
+  const atrasado = r => !!r.creado_por && !!r.creado_en && !r.licencia_id && fechaCl(r.creado_en) > r.fecha;
   const esDomingo = f => new Date(f + 'T12:00:00').getDay() === 0;
   // jornada legal vigente en una fecha (tabla jornada_legal, migración 003): la usa el full time
   const jornadaEn = (filas, f) => { const v = filas.filter(j => j.vigente_desde <= f).sort((a, b) => (a.vigente_desde < b.vigente_desde ? 1 : -1))[0] || filas.slice().sort((a, b) => (a.vigente_desde > b.vigente_desde ? 1 : -1))[0]; return v ? Number(v.horas) : null; };
@@ -285,12 +290,20 @@
   // ---------- HOY: asistencia del día ----------
   const EXCL = ['asistencia', 'ausencia', 'licencia'];
   async function vistaHoy(box) {
-    const fecha = esGer() ? S.fecha : hoy();
+    const ger = esGer(); let desde = null;
+    if (!ger) { try { desde = await desdeCajera(); } catch (e) { desde = hoy(); } }
+    // cajera: S.fechaEnc vacío = hoy (aunque la app quede abierta de un día para otro)
+    const fecha = ger ? S.fecha : (S.fechaEnc && S.fechaEnc >= desde && S.fechaEnc < hoy() ? S.fechaEnc : hoy());
+    const elegir = v => {
+      if (v && !ger && (v < desde || v > hoy())) aviso(`Solo puedes anotar desde el ${dmy(desde)} hasta hoy.`, true);
+      if (ger) S.fecha = v || hoy(); else S.fechaEnc = v && v >= desde && v < hoy() ? v : null;
+      mostrar();
+    };
     const lista = h('div');
     add(box, 
-      esGer()
-        ? h('div', { class: 'field' }, h('label', { for: 'f' }, 'Fecha'), h('input', { id: 'f', type: 'date', value: fecha, max: hoy(), onchange: e => { S.fecha = e.target.value || hoy(); mostrar(); } }))
-        : h('h2', {}, 'Hoy, ' + fechaLarga(fecha)),
+      !ger && h('h2', {}, (fecha === hoy() ? 'Hoy, ' : '') + fechaLarga(fecha)),
+      (ger || desde < hoy()) && h('div', { class: 'field' }, h('label', { for: 'f' }, 'Fecha'), h('input', { id: 'f', type: 'date', value: fecha, min: ger ? null : desde, max: hoy(), onchange: e => elegir(e.target.value) })),
+      !ger && fecha !== hoy() && h('p', { class: 'msg err', id: 'aviso-atrasado' }, `Ojo: estás anotando el ${fechaLarga(fecha)}, no hoy.`),
       esDomingo(fecha) && h('p', { class: 'msg', id: 'aviso-domingo' }, 'Domingo: cada «Asistió» de este día paga el recargo de domingo automáticamente (no hay que aprobarlo). El part time no lleva recargo.'),
       lista);
     let edit = null, trab = [], regs = [], montos = [], vts = [], lics = [];
@@ -309,7 +322,7 @@
     const get = (tid, c) => regs.find(r => r.trabajador_id === tid && r.criterio === c);
     async function quitar(tid, c) {
       const del = await ok(sb.from('registros').delete().eq('trabajador_id', tid).eq('fecha', fecha).eq('criterio', c).select());
-      if (!del || !del.length) throw new Error('No se pudo quitar el registro (¿ya no es de hoy?)');
+      if (!del || !del.length) throw new Error('No se pudo quitar el registro (¿el día ya no se puede corregir?)');
     }
     function marcar(tid, c, on, min) {
       return run(async () => {
@@ -349,6 +362,10 @@
         h('div', { class: 'inline' }, i, h('button', { class: 'btn sm', onclick: guardar }, 'Guardar monto'),
           m && h('button', { class: 'btn sm sec', onclick: () => run(async () => { await ok(sb.from('montos_turno').delete().eq('registro_id', r.id).select()); aviso('Vuelve al valor habitual.', false); await cargar(); }) }, 'Usar habitual')));
     }
+    function notaAtraso(t) {
+      const tarde = esGer() ? regs.filter(r => r.trabajador_id === t.id && atrasado(r)).map(r => fechaCl(r.creado_en)).sort() : [];
+      return tarde.length ? h('p', { class: 'muted anotado-tarde' }, 'Anotado atrasado el ' + dm(tarde[tarde.length - 1])) : null;
+    }
     function pintar() {
       const marcados = trab.filter(t => EXCL.some(c => get(t.id, c))).length;
       fill(lista, avisosLicencia(lics, esGer()),
@@ -374,7 +391,7 @@
               chip('Turno extra', !!get(t.id, 'turno_extra'), () => marcar(t.id, 'turno_extra', !get(t.id, 'turno_extra'))),
               chip('Hora extra' + (he ? ' · ' + fmtMin(he.minutos) : ''), !!he, () => { edit = edit && edit.tid === t.id && edit.c === 'hora_extra' ? null : { tid: t.id, c: 'hora_extra' }; pintar(); }),
               chip('Feriado' + (fe ? ' · ' + fmtMin(fe.minutos) : ''), !!fe, () => { edit = edit && edit.tid === t.id && edit.c === 'feriado' ? null : { tid: t.id, c: 'feriado' }; pintar(); })),
-            edit && edit.tid === t.id && editor(t, edit.c), montoTurno(t));
+            edit && edit.tid === t.id && editor(t, edit.c), montoTurno(t), notaAtraso(t));
         }));
     }
     await run(cargar);
@@ -397,34 +414,48 @@
   const conDcto = rs => Math.round(rs.reduce((a, r) => a + r.monto * (100 - Number(r.descuento_pct || 0)), 0) / 100);
   const txtDcto = rs => rs.some(r => Number(r.descuento_pct) > 0) ? ` · con descuento: ${clp(conDcto(rs))}` : '';
   async function vistaConsumos(box) {
-    const ger = esGer(); let desde = hoy(), hasta = hoy();
+    const ger = esGer(); let desde = hoy(), hasta = hoy(), minimo = null;
+    if (!ger) { try { minimo = await desdeCajera(); } catch (e) { minimo = hoy(); } }
+    let dia = hoy();
     if (ger) {
       try { const per = await periodoDe(mesPago(await parEmpresa())); desde = per.desde; hasta = per.hasta; } catch (e) { return aviso(msgErr(e), true); }
     }
     let trab = [], sinDesc = [];
     const lista = h('div'); const form = h('div');
+    const titulo = h('h2', { id: 'titulo-consumos' }, ger ? `Consumos del periodo ${dm(desde)} al ${dm(hasta)}` : 'Consumos de hoy');
     add(box, h('h2', {}, 'Consumo del personal'), h('p', { class: 'muted' }, 'Crédito de la empresa (aparte de la colación). Anota el precio de carta: el descuento se aplica solo.'), form,
-      h('h2', {}, ger ? `Consumos del periodo ${dm(desde)} al ${dm(hasta)}` : 'Consumos de hoy'), lista);
+      titulo, lista);
     async function cargar() {
       trab = await ok(sb.from('trabajadores').select('*').eq('empresa_id', S.empresa.id).eq('activo', true).order('nombre'));
       const sel = h('select', { id: 'ct', required: true }, h('option', { value: '' }, 'Elegir persona…'), trab.map(t => h('option', { value: t.id }, t.nombre)));
       const monto = h('input', { id: 'cm', type: 'number', inputmode: 'numeric', min: 1, max: 500000, step: 1, placeholder: 'Precio de carta, sin descuento', required: true });
       const desc = h('input', { id: 'cd', type: 'text', maxlength: 120, placeholder: 'Qué consumió (opcional)' });
       const btn = h('button', { class: 'btn', type: 'submit' }, 'Anotar consumo');
+      const atr = h('p', { class: 'msg err', id: 'aviso-atrasado', hidden: true });
+      const fec = h('input', { id: 'cf', type: 'date', value: dia, min: minimo, max: hoy(), onchange: () => {
+        const v = fec.value;
+        if (v && (v > hoy() || (minimo && v < minimo))) aviso(`La fecha debe estar entre el ${minimo ? dmy(minimo) : 'inicio'} y hoy.`, true);
+        dia = v && v <= hoy() && (!minimo || v >= minimo) ? v : hoy(); fec.value = dia;
+        atr.hidden = dia === hoy(); atr.textContent = `Ojo: el consumo quedará con fecha ${fechaLarga(dia)}, no hoy.`;
+        if (!ger) { titulo.textContent = dia === hoy() ? 'Consumos de hoy' : `Consumos del ${dm(dia)}`; run(lista_); }
+      } });
       fill(form, h('form', { class: 'card', onsubmit: ev => {
         ev.preventDefault(); const m = Number(monto.value);
         if (!sel.value) return aviso('Elige a la persona.', true);
         if (!Number.isInteger(m) || m < 1 || m > 500000) return aviso('Monto inválido: entero entre 1 y 500.000.', true);
         btn.disabled = true;
-        run(async () => { const [n] = await ok(sb.from('consumos').insert({ trabajador_id: sel.value, monto: m, descripcion: desc.value.trim() || null }).select()); monto.value = ''; desc.value = ''; aviso('Consumo anotado: ' + clp(m) + txtDcto([n]), false); await lista_(); }).finally(() => { btn.disabled = false; });
+        const nuevo = { trabajador_id: sel.value, monto: m, descripcion: desc.value.trim() || null };
+        if (dia !== hoy()) nuevo.fecha = dia;     // hoy: la fecha la pone la base
+        run(async () => { const [n] = await ok(sb.from('consumos').insert(nuevo).select()); monto.value = ''; desc.value = ''; aviso('Consumo anotado' + (dia !== hoy() ? ` (${dm(dia)})` : '') + ': ' + clp(m) + txtDcto([n]), false); await lista_(); }).finally(() => { btn.disabled = false; });
       } },
+        (ger || minimo < hoy()) && h('div', { class: 'field' }, h('label', { for: 'cf' }, 'Fecha del consumo'), fec), atr,
         h('div', { class: 'field' }, h('label', { for: 'ct' }, 'Persona'), sel),
         h('div', { class: 'field' }, h('label', { for: 'cm' }, 'Precio'), monto),
         h('div', { class: 'field' }, h('label', { for: 'cd' }, 'Detalle'), desc), btn));
       await lista_();
     }
     async function lista_() {
-      const rows = await ok(sb.from('consumos').select('*').eq('empresa_id', S.empresa.id).gte('fecha', desde).lte('fecha', hasta).order('creado_en', { ascending: false }));
+      const rows = await ok(sb.from('consumos').select('*').eq('empresa_id', S.empresa.id).gte('fecha', ger ? desde : dia).lte('fecha', ger ? hasta : dia).order('creado_en', { ascending: false }));
       if (ger) sinDesc = (await ok(sb.from('consumo_sin_descuento').select('*'))).map(x => x.trabajador_id);
       const nom = id => (trab.find(t => t.id === id) || {}).nombre || '—';
       const vivos = rows.filter(r => !r.anulado); const total = vivos.reduce((a, r) => a + r.monto, 0);
@@ -438,9 +469,9 @@
             h('div', { class: 'muted' }, 'carta ' + clp(suma(rs)) + (sinDesc.includes(id) ? '' : txtDcto(rs)))), h('strong', {}, clp(sinDesc.includes(id) ? 0 : conDcto(rs)))))),
         rows.length === 0 && h('p', { class: 'muted' }, 'Sin consumos.'),
         rows.map(r => h('div', { class: 'card' }, h('div', { class: 'row' },
-          h('div', { class: 'grow', style: r.anulado ? 'text-decoration:line-through;opacity:.6' : '' }, h('strong', {}, nom(r.trabajador_id)), h('div', { class: 'muted' }, (ger ? r.fecha + ' · ' : '') + (r.descripcion || 'sin detalle') + txtDcto([r]))),
+          h('div', { class: 'grow', style: r.anulado ? 'text-decoration:line-through;opacity:.6' : '' }, h('strong', {}, nom(r.trabajador_id)), h('div', { class: 'muted' }, (ger ? r.fecha + ' · ' : '') + (r.descripcion || 'sin detalle') + txtDcto([r]) + (ger && atrasado(r) ? ` · anotado atrasado el ${dm(fechaCl(r.creado_en))}` : ''))),
           h('strong', {}, clp(r.monto)),
-          !r.anulado && h('button', { class: 'btn sm sec', onclick: () => run(async () => { const d = await ok(sb.from('consumos').update({ anulado: true }).eq('id', r.id).select()); if (!d || !d.length) throw new Error('No se pudo anular (¿ya no es de hoy?)'); await lista_(); }) }, 'Anular')))));
+          !r.anulado && (ger || !r.creado_en || fechaCl(r.creado_en) === hoy()) && h('button', { class: 'btn sm sec', onclick: () => run(async () => { const d = await ok(sb.from('consumos').update({ anulado: true }).eq('id', r.id).select()); if (!d || !d.length) throw new Error('No se pudo anular (solo se puede el mismo día en que se anotó)'); await lista_(); }) }, 'Anular')))));
     }
     await run(cargar);
   }
