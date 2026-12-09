@@ -201,7 +201,7 @@
           h('h4', {}, `Esta semana (desde el lunes ${dmy(lunesDe(pn.fecha))})`), listaHoras(pn.horas_extra_semana, true)),
         h('div', { class: 'card', id: 'b-vacaciones' },
           h('h3', {}, 'Vacaciones acumuladas'),
-          h('div', { class: 'row', style: 'margin:8px 0' }, h('button', { class: 'btn sm', onclick: formVacaciones }, 'Asignar vacaciones'), h('button', { class: 'btn sm sec', onclick: verSaldos }, 'Ver saldos')),
+          h('div', { class: 'row', style: 'margin:8px 0' }, h('button', { class: 'btn sm', onclick: formVacaciones }, 'Asignar vacaciones'), h('button', { class: 'btn sm sec', onclick: formSinGoce }, 'Permiso sin goce'), h('button', { class: 'btn sm sec', onclick: verSaldos }, 'Ver saldos')),
           pn.vacaciones.length ? pn.vacaciones.map(v => h('div', { class: 'item' }, h('div', { class: 'row' }, h('strong', { class: 'grow' }, v.nombre), semaforo(v)),
             h('div', { class: 'muted' }, `próximo aniversario ${dmy(v.proximo_aniversario)}` + (Number(v.dias_a_tomar_antes) > 0 ? ` · debe tomar ${num2(v.dias_a_tomar_antes)} días antes para no pasar el límite de ${num2(v.limite)}` : ''))))
             : h('p', { class: 'muted' }, `Nadie con ${par ? num2(par.vac_umbral_amarillo) : 20} días o más.`),
@@ -234,6 +234,37 @@
         h('p', { class: 'muted' }, 'Inicio + días otorgados (días corridos). Al guardar, todos esos días quedan marcados como licencia (reemplaza Asistió o Ausente) y se avisa un día antes del término. Una extensión es otra licencia que empieza el día siguiente. Revisa bien: desde la app no se puede cambiar ni borrar.'),
         h('div', { class: 'field' }, h('label', { for: 'lp' }, 'Persona *'), sel), h('div', { class: 'field' }, h('label', { for: 'li' }, 'Inicio *'), ini),
         h('div', { class: 'field' }, h('label', { for: 'ld' }, 'Días otorgados *'), dias), h('div', { class: 'field' }, h('label', { for: 'lf' }, 'Folio'), folio), fin,
+        h('div', { class: 'row' }, btn, h('button', { class: 'btn sec', type: 'button', onclick: cerrar }, 'Cancelar'))));
+      sel.focus();
+    }
+    // Permiso sin goce de sueldo (migración 014): días corridos, descuentan como ausencia, no tocan el saldo de vacaciones.
+    function formSinGoce() {
+      const sel = selPersona('sp');
+      const ini = h('input', { id: 'si', type: 'date', value: hoy() });
+      const fin = h('input', { id: 'st', type: 'date' });
+      const nota = h('input', { id: 'sn', type: 'text', maxlength: 120, placeholder: 'Motivo (opcional)' });
+      const res = h('p', { id: 'sg-calculo', class: 'msg' }, 'Anota el primer y el último día sin goce.');
+      const calc = () => {
+        if (!ini.value || !fin.value) { res.textContent = 'Anota el primer y el último día sin goce.'; return; }
+        const n = Math.round((Date.parse(fin.value) - Date.parse(ini.value)) / 86400000) + 1;
+        res.textContent = n >= 1 ? `${n} días corridos sin sueldo (del ${dmy(ini.value)} al ${dmy(fin.value)}). No descuenta saldo de vacaciones.` : 'El último día es anterior al primero.';
+      };
+      ini.addEventListener('input', calc); fin.addEventListener('input', calc);
+      const btn = h('button', { class: 'btn', type: 'submit' }, 'Guardar permiso sin goce');
+      fill(zona, h('form', { class: 'card', id: 'form-sin-goce', novalidate: true, onsubmit: ev => {
+        ev.preventDefault();
+        if (!sel.value) return aviso('Elige a la persona.', true);
+        if (!ini.value || !fin.value) return aviso('Faltan las fechas.', true);
+        if (fin.value < ini.value) return aviso('El último día es anterior al primero.', true);
+        btn.disabled = true;
+        run(async () => {
+          await ok(sb.from('permisos_sin_goce').insert({ trabajador_id: sel.value, inicio: ini.value, termino: fin.value, nota: nota.value.trim() || null }));
+          aviso(`Permiso sin goce guardado: del ${dmy(ini.value)} al ${dmy(fin.value)}. Esos días quedan como ausencia y se descuentan del sueldo.`, false); cerrar(); await cargar();
+        }).finally(() => { btn.disabled = false; });
+      } }, h('h3', {}, 'Permiso sin goce de sueldo'),
+        h('p', { class: 'muted' }, 'Días corridos. Al guardar, todos esos días quedan como ausencia (reemplaza Asistió) y se descuentan del sueldo, igual que una ausencia. No descuenta saldo de vacaciones. No se puede cruzar con vacaciones asignadas, licencias ni otro permiso: parte el día siguiente al término de las vacaciones. Revisa bien: desde la app no se puede cambiar ni borrar.'),
+        h('div', { class: 'field' }, h('label', { for: 'sp' }, 'Persona *'), sel), h('div', { class: 'field' }, h('label', { for: 'si' }, 'Primer día *'), ini),
+        h('div', { class: 'field' }, h('label', { for: 'st' }, 'Último día *'), fin), h('div', { class: 'field' }, h('label', { for: 'sn' }, 'Motivo'), nota), res,
         h('div', { class: 'row' }, btn, h('button', { class: 'btn sec', type: 'button', onclick: cerrar }, 'Cancelar'))));
       sel.focus();
     }
@@ -289,16 +320,16 @@
       await run(async () => {
         const rows = await ok(sb.rpc('historial_vacaciones', { p_trabajador: v.trabajador_id }));
         const ESTADO = { tomadas: 'Tomadas', 'en curso': 'En curso', 'por tomar': 'Por tomar' };
-        const tomados = rows.filter(x => x.estado === 'tomadas').reduce((a, x) => a + Number(x.dias_habiles || 0), 0);
+        const tomados = rows.filter(x => x.estado === 'tomadas' && x.origen !== 'sin_goce').reduce((a, x) => a + Number(x.dias_habiles || 0), 0);
         fill(zona, h('div', { class: 'card', id: 'historial' },
           h('div', { class: 'row' }, h('h3', { class: 'grow' }, `Historial de vacaciones: ${v.nombre}`), h('button', { class: 'btn sm sec', onclick: verSaldos }, 'Volver a saldos')),
           rows.length
             ? h('div', {}, ...rows.map(x => h('div', { class: 'item' },
               h('div', { class: 'row' }, h('strong', { class: 'grow' }, `${dmy(x.inicio)} → ${dmy(x.termino)}`), h('span', { class: 'badge' }, ESTADO[x.estado] || x.estado)),
-              h('div', {}, `${num2(x.dias_habiles)} días hábiles` + (x.saldo_despues == null ? '' : ` · saldo según comprobante: ${num2(x.saldo_despues)}`)),
-              h('div', { class: 'muted' }, x.origen === 'plataforma' ? 'Asignada en la plataforma' : 'Comprobante (solo informativo)', x.comprobante ? ` · ${x.comprobante}` : ''))))
+              h('div', {}, (x.origen === 'sin_goce' ? `${num2(x.dias_habiles)} días corridos sin sueldo` : `${num2(x.dias_habiles)} días hábiles`) + (x.saldo_despues == null ? '' : ` · saldo según comprobante: ${num2(x.saldo_despues)}`)),
+              h('div', { class: 'muted' }, x.origen === 'plataforma' ? 'Asignada en la plataforma' : x.origen === 'sin_goce' ? 'Sin goce de sueldo (se descuenta del sueldo, no del saldo)' : 'Comprobante (solo informativo)', x.comprobante ? ` · ${x.comprobante}` : ''))))
             : h('p', { class: 'muted' }, 'Sin vacaciones registradas todavía.'),
-          rows.length > 0 && h('p', { class: 'muted' }, `Tomadas: ${num2(tomados)} días hábiles en ${rows.filter(x => x.estado === 'tomadas').length} periodo(s).`),
+          rows.length > 0 && h('p', { class: 'muted' }, `Tomadas: ${num2(tomados)} días hábiles en ${rows.filter(x => x.estado === 'tomadas' && x.origen !== 'sin_goce').length} periodo(s). Los permisos sin goce no cuentan como vacaciones.`),
           h('p', { class: 'muted' }, 'Historial PARCIAL: solo lo que tiene comprobante o se asignó desde esta plataforma. Los comprobantes son informativos y no cambian el saldo (el saldo parte de la planilla de Daniela).')));
       });
     }
