@@ -278,10 +278,28 @@
           h('div', { class: 'row' }, h('h3', { class: 'grow' }, `Saldos de vacaciones (${rows.length})`), h('button', { class: 'btn sm sec', onclick: cerrar }, 'Cerrar')),
           h('div', { class: 'scroll' }, h('table', {},
             h('thead', {}, h('tr', {}, ['Persona', 'Saldo', 'Ingreso', 'Próx. aniversario', 'Al aniversario', 'Tomar antes', 'Asignados por tomar'].map(x => h('th', {}, x)))),
-            h('tbody', {}, rows.map(v => h('tr', {}, h('td', {}, v.nombre), h('td', {}, semaforo(v)), h('td', {}, dmy(v.fecha_ingreso)), h('td', {}, dmy(v.proximo_aniversario)),
+            h('tbody', {}, rows.map(v => h('tr', {}, h('td', {}, v.nombre, ' ', h('button', { class: 'btn sm sec', type: 'button', onclick: () => verHistorial(v) }, 'Historial')), h('td', {}, semaforo(v)), h('td', {}, dmy(v.fecha_ingreso)), h('td', {}, dmy(v.proximo_aniversario)),
               h('td', {}, num2(v.saldo_al_aniversario)), h('td', {}, Number(v.dias_a_tomar_antes) > 0 ? num2(v.dias_a_tomar_antes) : '—'),
               h('td', {}, v.tiene_carga ? String(v.dias_por_tomar) : '—')))))),
           h('p', { class: 'muted' }, `Saldo = días de la planilla${cortes.length ? ' (al ' + cortes.join(', ') + ')' : ''} + ${par ? num2(par.vac_dias_por_mes) : '1,25'} al mes, proporcional por día, − vacaciones asignadas (${regla()}). Límite ${par ? num2(par.vac_limite_dias) : 30} días: por confirmar con el contador.`)));
+      });
+    }
+    // Historial de vacaciones de una persona (migración 013): comprobantes (informativos) + asignadas desde la plataforma.
+    async function verHistorial(v) {
+      await run(async () => {
+        const rows = await ok(sb.rpc('historial_vacaciones', { p_trabajador: v.trabajador_id }));
+        const ESTADO = { tomadas: 'Tomadas', 'en curso': 'En curso', 'por tomar': 'Por tomar' };
+        const tomados = rows.filter(x => x.estado === 'tomadas').reduce((a, x) => a + Number(x.dias_habiles || 0), 0);
+        fill(zona, h('div', { class: 'card', id: 'historial' },
+          h('div', { class: 'row' }, h('h3', { class: 'grow' }, `Historial de vacaciones: ${v.nombre}`), h('button', { class: 'btn sm sec', onclick: verSaldos }, 'Volver a saldos')),
+          rows.length
+            ? h('div', {}, ...rows.map(x => h('div', { class: 'item' },
+              h('div', { class: 'row' }, h('strong', { class: 'grow' }, `${dmy(x.inicio)} → ${dmy(x.termino)}`), h('span', { class: 'badge' }, ESTADO[x.estado] || x.estado)),
+              h('div', {}, `${num2(x.dias_habiles)} días hábiles` + (x.saldo_despues == null ? '' : ` · saldo según comprobante: ${num2(x.saldo_despues)}`)),
+              h('div', { class: 'muted' }, x.origen === 'plataforma' ? 'Asignada en la plataforma' : 'Comprobante (solo informativo)', x.comprobante ? ` · ${x.comprobante}` : ''))))
+            : h('p', { class: 'muted' }, 'Sin vacaciones registradas todavía.'),
+          rows.length > 0 && h('p', { class: 'muted' }, `Tomadas: ${num2(tomados)} días hábiles en ${rows.filter(x => x.estado === 'tomadas').length} periodo(s).`),
+          h('p', { class: 'muted' }, 'Historial PARCIAL: solo lo que tiene comprobante o se asignó desde esta plataforma. Los comprobantes son informativos y no cambian el saldo (el saldo parte de la planilla de Daniela).')));
       });
     }
     await run(cargar);
