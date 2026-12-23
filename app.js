@@ -175,14 +175,15 @@
     const cerrar = () => fill(zona);
     const selPersona = id => h('select', { id }, h('option', { value: '' }, 'Elegir persona…'), trab.map(t => h('option', { value: t.id }, t.nombre)));
     async function cargar() {
-      const [pn, tr, pa, lh] = await Promise.all([
+      const [pn, tr, pa, lh, pq] = await Promise.all([
         ok(sb.rpc('panel_novedades', { p_empresa: S.empresa.id })),
         ok(sb.from('trabajadores').select('id,nombre').eq('empresa_id', S.empresa.id).eq('activo', true).order('nombre')),
         ok(sb.from('parametros').select('*').eq('empresa_id', S.empresa.id).maybeSingle()),
-        licenciasHoy(S.empresa.id)]);
+        licenciasHoy(S.empresa.id),
+        ok(sb.rpc('listar_preguntas', { p_empresa: S.empresa.id })).catch(() => null)]);   // 015 (sin la 015 aplicada: no se muestra)
       trab = tr; par = pa;
       const a1 = par ? par.aviso_plazo_dias_1 : 30, a2 = par ? par.aviso_plazo_dias_2 : 7;
-      fill(cuerpo, avisosLicencia(lh, true),
+      fill(cuerpo, avisosLicencia(lh, true), bloquePreguntas(pq),
         h('div', { class: 'card', id: 'b-licencias' },
           h('div', { class: 'row' }, h('h3', { class: 'grow' }, `Licencias vigentes (${pn.licencias.length})`), h('button', { class: 'btn sm', onclick: formLicencia }, 'Registrar licencia')),
           pn.licencias.length ? pn.licencias.map(l => h('div', { class: 'item' }, h('strong', {}, l.nombre),
@@ -207,6 +208,38 @@
             : h('p', { class: 'muted' }, `Nadie con ${par ? num2(par.vac_umbral_amarillo) : 20} días o más.`),
           pn.vacaciones_sin_carga > 0 && h('p', { class: 'msg', id: 'sin-carga' }, `${pn.vacaciones_sin_carga} persona(s) sin saldo inicial cargado (falta la planilla de vacaciones).`),
           h('p', { class: 'muted' }, `Amarillo desde ${par ? num2(par.vac_umbral_amarillo) : 20} días, rojo desde ${par ? num2(par.vac_umbral_rojo) : 30}. Se descuenta de ${regla()}.`)));
+    }
+    // 015: preguntas para la gerencia (opciones cerradas a/b/c y una nota). Respondida: sale de pendientes y queda en el historial.
+    function bloquePreguntas(lista) {
+      if (!lista || !lista.length) return null;
+      const abiertas = lista.filter(p => p.estado === 'abierta'), resp = lista.filter(p => p.estado !== 'abierta');
+      return h('div', { class: 'card', id: 'b-preguntas' },
+        h('h3', {}, `Preguntas pendientes (${abiertas.length})`),
+        abiertas.length ? abiertas.map(preguntaAbierta) : h('p', { class: 'muted' }, 'No hay preguntas pendientes.'),
+        resp.length > 0 && h('details', { id: 'preguntas-respondidas' }, h('summary', { style: 'min-height:40px;cursor:pointer' }, `Respondidas (${resp.length})`),
+          resp.map(p => h('div', { class: 'item pregunta-resp' }, h('div', {}, p.texto), h('div', {}, h('strong', {}, p.respuesta)),
+            p.nota && h('div', { class: 'muted' }, 'Nota: ' + p.nota),
+            h('div', { class: 'muted' }, `Respondió ${p.respondida_por_nombre || '—'} el ${dmy(fechaCl(p.respondida_en))}`)))));
+    }
+    function preguntaAbierta(p) {
+      const opciones = p.opciones || []; let elegida = null;
+      const nota = h('input', { type: 'text', maxlength: 1000, placeholder: opciones.length ? 'Nota (opcional)' : 'Respuesta', 'aria-label': opciones.length ? 'Nota de la respuesta' : 'Respuesta' });
+      const btn = h('button', { class: 'btn sm', disabled: opciones.length > 0 }, 'Responder');
+      const ops = opciones.map(o => h('button', { type: 'button', class: 'chip opcion', 'aria-pressed': 'false', 'data-clave': o.clave,
+        onclick: () => { elegida = o.clave; ops.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.clave === o.clave))); btn.disabled = false; } }, `${o.clave}) ${o.texto}`));
+      btn.addEventListener('click', () => {
+        const r = opciones.length ? elegida : nota.value.trim();
+        if (!r) return aviso(opciones.length ? 'Elige una de las opciones.' : 'Escribe la respuesta.', true);
+        btn.disabled = true;
+        run(async () => {
+          try {
+            const q = await ok(sb.rpc('responder_pregunta', { p_id: p.id, p_respuesta: r, p_nota: opciones.length ? nota.value.trim() || null : null }));
+            aviso('Respuesta guardada: ' + ([].concat(q)[0]?.respuesta || r) + '.', false); await cargar();
+          } finally { btn.disabled = false; }
+        });
+      });
+      return h('div', { class: 'item pregunta', 'data-pregunta': p.id }, h('p', { style: 'margin:0 0 4px' }, h('strong', {}, p.texto)),
+        ops.length > 0 && h('div', { class: 'chips' }, ops), h('div', { class: 'field', style: 'margin-top:8px' }, nota), btn);
     }
     function formLicencia() {
       const sel = selPersona('lp');
@@ -708,7 +741,7 @@
     add(box, h('div', { class: 'field' }, h('label', { for: 'ym' }, 'Mes que se paga'), h('input', { id: 'ym', type: 'month', value: ym, max: ultimo, onchange: e => { ym = e.target.value || ultimo; run(cargar); } })), cuerpo);
     async function cargar() {
       const ini = mesIni(ym), fin = mesFin(ym), per = await periodoDe(ym);
-      const [res, trab, pend, par, vt, bfs, bvs, hant] = await Promise.all([
+      const [res, trab, pend, par, vt, bfs, bvs, hant, agu, pres] = await Promise.all([
         ok(sb.rpc('resumen_mensual', { p_empresa: S.empresa.id, p_mes: ini })),
         ok(sb.from('trabajadores').select('id,nombre').eq('empresa_id', S.empresa.id).eq('activo', true).order('nombre')),
         ok(sb.from('registros').select('*').eq('empresa_id', S.empresa.id).eq('criterio', 'hora_extra').is('aprobado', null).gte('fecha', per.desde).lte('fecha', per.hasta).order('fecha')),
@@ -716,7 +749,12 @@
         ok(sb.from('valores_turno').select('*').eq('empresa_id', S.empresa.id).order('vigente_desde', { ascending: false })),
         ok(sb.from('bonos_fijos').select('*').lte('vigente_desde', fin).order('vigente_desde')),
         ok(sb.from('movimientos').select('*').eq('mes', ini).eq('tipo', 'bono')),
-        ok(sb.from('horas_mes_anterior').select('*').eq('mes', ini))]);
+        ok(sb.from('horas_mes_anterior').select('*').eq('mes', ini)),
+        // 015: aguinaldo pagado (SOLO informativo: no se suma a ninguna columna) y préstamos con N.º de cuota y saldo
+        ok(sb.from('movimientos').select('trabajador_id,monto').eq('mes', ini).eq('tipo', 'aguinaldo_pagado')).catch(() => []),
+        ok(sb.rpc('prestamos_estado', { p_empresa: S.empresa.id, p_mes: ini })).catch(() => null)]);
+      const aguinaldo = id => agu.filter(a => a.trabajador_id === id).reduce((s, a) => s + Number(a.monto), 0);
+      const hayAguinaldo = res.some(r => aguinaldo(r.trabajador_id) > 0);
       const tope = par ? Number(par.tope_descuento_pct) : 15;
       const nom = id => (trab.find(t => t.id === id) || {}).nombre || '—';
       // Estado de la persona (resumen v2, migración 003): completo, art22 o pendiente (sin contrato)
@@ -738,7 +776,8 @@
         h('p', { id: 'periodo' }, h('strong', {}, `Periodo: ${dmy(per.desde)} al ${dmy(per.hasta)}`), h('span', { class: 'muted' }, ' · lo posterior entra en el mes siguiente')),
         h('div', { class: 'scroll' }, h('table', {},
           h('thead', {}, h('tr', {}, ['Persona', 'Estado', 'Jornada', 'Días pag.', 'Asist.', 'Aus.', 'Lic.', 'Base mes', 'Valor hora', 'Extra aprob.', 'Extra mes ant.', 'Extra pend.', 'Pago extra', 'Horas feriado', 'Domingos', 'Pago dom.',
-            'Colación', 'Movil.', 'Bonos fijos', 'Bonos var.', 'Turnos', 'Pago turnos', 'Consumo', 'Consumo sin desc.', '% sueldo', 'Anticipos', 'Cuotas prést.', 'Otros desc.'].map(x => h('th', {}, x)))),
+            'Colación', 'Movil.', 'Bonos fijos', 'Bonos var.', 'Turnos', 'Pago turnos', 'Consumo', 'Consumo sin desc.', '% sueldo', 'Anticipos', 'Cuotas prést.', 'Otros desc.',
+            ...(hayAguinaldo ? ['Aguinaldo pagado'] : [])].map(x => h('th', {}, x)))),
           h('tbody', {}, res.map(r => h('tr', {}, h('td', {}, r.nombre), h('td', {}, estado(r)), h('td', {}, jornada(r)), h('td', {}, r.dias_pagados ?? '—'),
             h('td', {}, r.dias_asistencia), h('td', {}, r.ausencias), h('td', {}, r.licencias),
             h('td', {}, plata(r, 'base_mes')), h('td', {}, plata(r, 'valor_hora', clp2)),
@@ -747,9 +786,29 @@
             h('td', {}, plata(r, 'colacion_mes')), h('td', {}, plata(r, 'movilizacion_mes')), h('td', {}, clp(r.bonos_fijos_mes)), h('td', {}, clp(r.bonos_variables)),
             h('td', {}, Number(r.turnos_extra) + Number(r.turnos_finde)), h('td', {}, clp(r.pago_turnos)), h('td', {}, clp(r.consumo)), h('td', {}, clp(r.consumo_no_descontado)),
             h('td', { style: r.consumo_pct_sueldo > tope ? 'color:var(--bad);font-weight:700' : '' }, r.consumo_pct_sueldo == null ? '—' : r.consumo_pct_sueldo + '%'),
-            h('td', {}, clp(r.anticipos)), h('td', {}, clp(r.cuotas_prestamo)), h('td', {}, clp(r.otros_descuentos))))))),
+            h('td', {}, clp(r.anticipos)), h('td', {}, clp(r.cuotas_prestamo)), h('td', {}, clp(r.otros_descuentos)),
+            hayAguinaldo && h('td', { class: 'info' }, aguinaldo(r.trabajador_id) > 0 ? clp(aguinaldo(r.trabajador_id)) : '—')))))),
         h('p', { class: 'muted' }, `Consumo sobre ${tope}% del sueldo se marca en rojo (tope por confirmar con el contador). Esto no es el sueldo líquido: no incluye AFP, salud, impuesto ni gratificación. Art. 22: sin valor hora, horas extra ni domingos. Domingos: cada día con asistencia en domingo se paga (por calendario, sin aprobación), salvo al part time. Pago extra incluye las horas del mes anterior. Horas feriado: las trabajadas en feriado; van al contador, la app no calcula su pago. Asistencia, horas, turnos y consumos se cuentan por el periodo de corte; bonos, anticipos y cuotas, por el mes. «Consumo» es lo que se descuenta; «sin desc.» se anota y no se descuenta. Bonos fijos y variables van en columnas separadas: no se suman entre sí.`),
+        hayAguinaldo && h('p', { class: 'msg', id: 'nota-aguinaldo' }, `Aguinaldo pagado: ${res.filter(r => aguinaldo(r.trabajador_id) > 0).length} persona(s), ${clp(res.reduce((s, r) => s + aguinaldo(r.trabajador_id), 0))}. Es solo informativo (se pagó fuera de la plataforma): no se suma ni se resta en ninguna columna ni en el cierre.`),
+        cardPrestamos(pres),
         formHorasAnt(trab, ini, hant), formBono(trab, ini, fin, bfs, bvs), formMov(trab, ini), formTurno(vt));
+    }
+    // 015: préstamos con la cuota del mes (N.º y saldo después de pagarla). Va por mes calendario, no por el corte del 25.
+    function cardPrestamos(pres) {
+      if (!pres || !pres.length) return null;
+      const mmaa = f => String(f).slice(5, 7) + '-' + String(f).slice(0, 4);
+      const conCuota = pres.filter(p => p.cuota_n != null || p.aviso), otros = pres.filter(p => p.cuota_n == null && !p.aviso);
+      const BADGE = { 'última cuota': 'ok', vigente: '', pagado: 'ok', 'aún no parte': 'warn' };
+      const linea = p => h('div', { class: 'item prestamo', 'data-persona': p.nombre },
+        h('div', { class: 'row' }, h('strong', { class: 'grow' }, p.nombre), h('span', { class: 'badge ' + (BADGE[p.estado] ?? '') }, p.estado)),
+        p.cuota_n != null ? h('div', { class: 'cuota' }, `Cuota ${p.cuota_n} de ${p.n_cuotas}: ${clp(p.cuota_mes)} · saldo después de esta cuota: ${clp(p.saldo)}`)
+          : h('div', { class: 'cuota' }, p.estado === 'pagado' ? `Pagado completo (última cuota en ${mmaa(p.mes_ultima)}).` : `La primera cuota es en ${mmaa(p.mes_inicio)}.`),
+        h('div', { class: 'muted' }, `Préstamo de ${clp(p.monto_total)} en ${p.n_cuotas} cuota(s) de ${clp(p.valor_cuota)}, de ${mmaa(p.mes_inicio)} a ${mmaa(p.mes_ultima)}.`),
+        p.aviso && h('div', { class: 'msg err aviso-prestamo' }, p.aviso));
+      return h('div', { class: 'card', id: 'card-prestamos' }, h('h3', {}, `Préstamos: cuota del mes (${conCuota.length})`),
+        conCuota.length ? conCuota.map(linea) : h('p', { class: 'muted' }, 'Ningún préstamo tiene cuota este mes.'),
+        otros.length > 0 && h('details', {}, h('summary', { style: 'min-height:40px;cursor:pointer' }, `Pagados o que aún no parten (${otros.length})`), otros.map(linea)),
+        h('p', { class: 'muted' }, 'La cuota y el saldo van por mes calendario (la cuota 1 es el mes de inicio), no por el corte del día 25. La cuota del mes se carga abajo en «Anticipo, cuota o descuento del mes» como «Cuota de préstamo» y queda asociada sola al préstamo. Un préstamo nuevo todavía no se registra desde la app.'));
     }
     // Horas que no alcanzaron a entrar en el corte anterior: un total por persona, que se paga en el mes elegido (006)
     function formHorasAnt(trab, ini, filas) {

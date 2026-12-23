@@ -81,3 +81,8 @@ tr.dif td{background:#fdecec}
 }
 .persona-comp table{width:100%;font-size:.78rem}
 .persona-comp th,.persona-comp td{padding:6px 3px;white-space:nowrap}
+/* 015: preguntas para la gerencia, préstamos y aguinaldo (informativo) */
+#b-preguntas{border:1.5px solid var(--warn)}
+.chip.opcion{text-align:left;border-radius:12px}
+.prestamo .cuota{font-weight:600;margin:2px 0}
+.aviso-prestamo{margin:6px 0 0}

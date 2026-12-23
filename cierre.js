@@ -17,17 +17,19 @@
     const nombreArchivo = (que, c) => `${que} ${S.empresa.nombre} ${c.mes.slice(0, 7)} v${c.version}.xlsx`;
 
     function excelCierre(c) {
+      const cols = X.columnasDe(c.filas);   // 015: la columna del aguinaldo (informativa) solo si alguien lo tiene
       const filas = [[`${S.empresa.nombre} — resumen para el contador — ${c.mes.slice(0, 7)}`], [`Asistencia, horas, turnos y fiados del ${dmy(c.desde)} al ${dmy(c.hasta)} · versión ${c.version}`], [],
-        X.COLUMNAS.map(k => k[0]), ...c.filas.map(f => X.COLUMNAS.map(k => k[1](f)))];
-      bajar(nombreArchivo('Resumen contador', c), X.xlsx([{ nombre: 'Resumen', filas, anchos: X.COLUMNAS.map(k => k[2]), negrita: [0, 3] }]));
+        cols.map(k => k[0]), ...c.filas.map(f => cols.map(k => k[1](f)))];
+      bajar(nombreArchivo('Resumen contador', c), X.xlsx([{ nombre: 'Resumen', filas, anchos: cols.map(k => k[2]), negrita: [0, 3] }]));
     }
     // PDF: una página por trabajador, con la impresión del navegador («Guardar como PDF»)
     function imprimir(c) {
       document.getElementById('imprimir')?.remove();
-      const dinero = /^(Sueldo|Pago|Bonos|Colación|Movilización|Anticipos|Cuota|Fiados|Otros)/;
+      const dinero = /^(Sueldo|Pago|Bonos|Colación|Movilización|Anticipos|Cuota|Fiados|Otros|Aguinaldo)/;
+      const cols = X.columnasDe(c.filas);
       const hoja = f => h('section', { class: 'ficha' },
         h('h1', {}, f.nombre), h('p', {}, `${S.empresa.nombre} · ${c.mes.slice(0, 7)} · del ${dmy(c.desde)} al ${dmy(c.hasta)} · versión ${c.version}`),
-        h('table', {}, h('tbody', {}, X.COLUMNAS.slice(1).map(k => { const v = k[1](f); return h('tr', {}, h('th', {}, k[0]), h('td', {}, typeof v === 'number' && dinero.test(k[0]) ? clp(v) : v == null || v === '' ? '—' : String(v))); }))));
+        h('table', {}, h('tbody', {}, cols.slice(1).map(k => { const v = k[1](f); return h('tr', {}, h('th', {}, k[0]), h('td', {}, typeof v === 'number' && dinero.test(k[0]) ? clp(v) : v == null || v === '' ? '—' : String(v))); }))));
       document.body.append(h('div', { id: 'imprimir' }, c.filas.map(hoja)));
       const titulo = document.title; document.title = `Resumen contador ${S.empresa.nombre} ${c.mes.slice(0, 7)} v${c.version}`;
       g.print(); document.title = titulo;
@@ -94,11 +96,16 @@
         h('button', { class: 'btn sm', onclick: cerrar }, 'Confirmar cierre')));
       const archivo = h('input', { type: 'file', accept: 'application/pdf,.pdf', multiple: true, id: 'liq-archivos', onchange: e => { const f = [...e.target.files]; if (f.length) { aviso('Leyendo liquidaciones…', false); run(() => importar(f)); } } });
       const R = c && liqs.length ? L.comparar(c.filas, liqs.map(x => x.datos)) : null;
+      // 015: aguinaldo pagado fuera de la plataforma. SOLO informativo: ni se suma ni se resta, y el comparador no lo mira.
+      const agu = f => Number((f && f.aguinaldo_pagado) || 0);
+      const conAgu = c ? c.filas.filter(f => agu(f) > 0) : [];
+      const aguDe = p => agu(c.filas.find(f => f.rut && L.rutN(f.rut) === L.rutN(p.rut)));
       fill(cuerpo,
         h('div', { class: 'card', id: 'card-cierre' }, h('h3', {}, '1. Cerrar y enviar'),
           c ? h('p', {}, h('strong', {}, `Versión ${c.version}`), ` · cerrada el ${new Date(c.creado_en).toLocaleString('es-CL', { timeZone: 'America/Santiago', dateStyle: 'short', timeStyle: 'short' })} · ${c.filas.length} personas · del ${dmy(c.desde)} al ${dmy(c.hasta)}`)
             : h('p', { class: 'muted' }, 'Este mes todavía no se cierra.'),
           c && c.avisos.length > 0 && h('div', { class: 'msg err', id: 'avisos-cierre' }, c.avisos.map(a => h('div', {}, '• ' + a))),
+          conAgu.length > 0 && h('p', { class: 'msg', id: 'aguinaldo-cierre' }, `Aguinaldo pagado (informativo, no se suma ni se resta): ${conAgu.length} persona(s) · ${clp(conAgu.reduce((s, f) => s + agu(f), 0))}. Va en una columna aparte del Excel y en la ficha de cada persona.`),
           c && h('div', { class: 'row' }, h('button', { class: 'btn sm', onclick: () => excelCierre(c) }, 'Descargar Excel'), h('button', { class: 'btn sm', onclick: () => imprimir(c) }, 'PDF por trabajador')),
           h('button', { class: 'btn sm sec', style: 'margin-top:8px', onclick: pedirCierre }, c ? 'Volver a cerrar' : 'Cerrar mes'), conf,
           cierres.length > 1 && h('details', {}, h('summary', {}, `Versiones anteriores (${cierres.length - 1})`),
@@ -119,6 +126,7 @@
             ...R.sobran.map(s => h('div', { class: 'msg err sobra' }, `${s.nombre} (${s.rut}): hay liquidación y no está en el cierre`)),
             ...R.personas.map(p => h('div', { class: 'sub persona-comp', 'data-persona': p.nombre },
               h('div', { class: 'row' }, h('strong', { class: 'grow' }, p.nombre), h('span', { class: 'badge ' + (p.diferencias ? 'bad' : 'ok') }, p.diferencias ? `${p.diferencias} diferencia(s)` : 'igual')),
+              aguDe(p) > 0 && h('div', { class: 'muted aguinaldo-persona' }, `Aguinaldo pagado ${clp(aguDe(p))} (informativo: no se suma ni se resta)`),
               p.diferencias > 0 && tabla(p.items.filter(i => i.estado !== 'igual')),
               p.noReconocidas.map(([k, v]) => h('div', { class: 'msg err' }, `Línea que la plataforma no reconoce: ${k} ${clp(v)}`)),
               h('details', {}, h('summary', {}, 'Ver todo'), tabla(p.items))))]));

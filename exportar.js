@@ -52,6 +52,7 @@
   const horas = m => Math.round(Number(m || 0) / 60 * 100) / 100;
   const si = (f, v) => (f.estado === 'pendiente' && v == null ? 'pendiente' : f.estado === 'art22' && v == null ? 'no aplica' : n(v));
   // [título, valor, ancho]
+  const AGUINALDO = 'Aguinaldo pagado (informativo, no se suma)';
   const COLUMNAS = [
     ['Nombre', f => f.nombre, 34], ['RUT', f => f.rut || 'sin RUT', 14], ['Cargo', f => f.cargo || '', 22],
     ['Jornada', f => (f.estado === 'art22' ? 'art. 22' : f.horas_semanales == null ? 'sin contrato' : (f.tipo_jornada === 'part_time' ? 'part time ' : '') + Number(f.horas_semanales) + ' h'), 14],
@@ -62,8 +63,12 @@
     ['Pago turnos', f => n(f.pago_turnos), 12], ['Bonos fijos', f => n(f.bonos_fijos_mes), 12], ['Bonos variables', f => n(f.bonos_variables), 12],
     ['Colación', f => si(f, f.colacion_mes), 12], ['Movilización', f => si(f, f.movilizacion_mes), 12],
     ['Anticipos', f => n(f.anticipos), 12], ['Cuota préstamo', f => n(f.cuotas_prestamo), 12], ['Fiados a descontar', f => n(f.consumo), 12], ['Otros descuentos', f => n(f.otros_descuentos), 12],
+    // 015: SOLO informativo (se pagó fuera de la plataforma): no está en ninguna de las columnas de arriba
+    [AGUINALDO, f => (Number(f.aguinaldo_pagado) > 0 ? Number(f.aguinaldo_pagado) : null), 16],
     ['Detalle', f => f.detalle || '', 60],
   ];
+  // La columna del aguinaldo sale solo si alguien del cierre lo tiene (los demás meses quedan igual que antes)
+  const columnasDe = filas => COLUMNAS.filter(k => k[0] !== AGUINALDO || filas.some(f => Number(f.aguinaldo_pagado) > 0));
 
-  g.Exportar = { xlsx, zip, COLUMNAS };
+  g.Exportar = { xlsx, zip, COLUMNAS, columnasDe };
 })(globalThis);
