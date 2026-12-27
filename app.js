@@ -175,12 +175,13 @@
     const cerrar = () => fill(zona);
     const selPersona = id => h('select', { id }, h('option', { value: '' }, 'Elegir persona…'), trab.map(t => h('option', { value: t.id }, t.nombre)));
     async function cargar() {
-      const [pn, tr, pa, lh, pq] = await Promise.all([
+      const [pn, tr, pa, lh, pq, vh] = await Promise.all([
         ok(sb.rpc('panel_novedades', { p_empresa: S.empresa.id })),
         ok(sb.from('trabajadores').select('id,nombre').eq('empresa_id', S.empresa.id).eq('activo', true).order('nombre')),
         ok(sb.from('parametros').select('*').eq('empresa_id', S.empresa.id).maybeSingle()),
         licenciasHoy(S.empresa.id),
-        ok(sb.rpc('listar_preguntas', { p_empresa: S.empresa.id })).catch(() => null)]);   // 015 (sin la 015 aplicada: no se muestra)
+        ok(sb.rpc('listar_preguntas', { p_empresa: S.empresa.id })).catch(() => null),    // 015 (sin la 015 aplicada: no se muestra)
+        ok(sb.rpc('vacaciones_hoy', { p_empresa: S.empresa.id })).catch(() => null)]);    // 021 (sin la 021 aplicada: no se muestra)
       trab = tr; par = pa;
       const a1 = par ? par.aviso_plazo_dias_1 : 30, a2 = par ? par.aviso_plazo_dias_2 : 7;
       fill(cuerpo, avisosLicencia(lh, true), bloquePreguntas(pq),
@@ -190,6 +191,7 @@
             h('div', { class: 'muted' }, `desde ${dmy(l.inicio)} · ${l.dias} días · termina el ${dmy(l.termino)} (${l.dias_restantes === 0 ? 'hoy es el último día' : 'quedan ' + l.dias_restantes + ' días'})`),
             l.hasta_con_extensiones && l.hasta_con_extensiones > l.termino && h('div', { class: 'muted' }, `sigue con extensión hasta el ${dmy(l.hasta_con_extensiones)}`)))
             : h('p', { class: 'muted' }, 'Nadie con licencia hoy.')),
+        bloqueVacacionesHoy(vh, pn.fecha),
         h('div', { class: 'card', id: 'b-contratos' }, h('h3', {}, `Contratos a plazo fijo (${pn.contratos.length})`),
           pn.contratos.length ? pn.contratos.map(c => h('div', { class: 'item' },
             h('div', { class: 'row' }, h('strong', { class: 'grow' }, c.nombre), h('span', { class: 'badge ' + CLASE_AVISO[c.aviso] }, ETQ_AVISO[c.aviso])),
@@ -208,6 +210,29 @@
             : h('p', { class: 'muted' }, `Nadie con ${par ? num2(par.vac_umbral_amarillo) : 20} días o más.`),
           pn.vacaciones_sin_carga > 0 && h('p', { class: 'msg', id: 'sin-carga' }, `${pn.vacaciones_sin_carga} persona(s) sin saldo inicial cargado (falta la planilla de vacaciones).`),
           h('p', { class: 'muted' }, `Amarillo desde ${par ? num2(par.vac_umbral_amarillo) : 20} días, rojo desde ${par ? num2(par.vac_umbral_rojo) : 30}. Se descuenta de ${regla()}.`)));
+    }
+    // 021: quién está de vacaciones HOY (con el contador de días hábiles que le quedan, como las licencias) y quién empieza en 7 días.
+    // Los días los cuenta la base (vacaciones_hoy) con la misma regla con que se descontaron del saldo. Quien hoy además tiene
+    // licencia o permiso sin goce no se cuenta aquí (ya sale en Licencias vigentes): se nombra aparte.
+    function bloqueVacacionesHoy(lista, fecha) {
+      if (!lista) return null;
+      const curso = lista.filter(v => v.estado === 'en_curso'), prox = lista.filter(v => v.estado === 'proxima');
+      const deVac = curso.filter(v => !v.tambien_hoy), otras = curso.filter(v => v.tambien_hoy);
+      const hab = n => `${n} día${n === 1 ? '' : 's'} hábil${n === 1 ? '' : 'es'}`;
+      const quedan = v => v.termino === fecha ? 'hoy es el último día' : `${v.dias_restantes === 1 ? 'le queda' : 'le quedan'} ${hab(v.dias_restantes)} sin contar hoy`;
+      const saldoV = v => v.semaforo == null ? null : h('span', { class: 'badge sem-' + v.semaforo, title: 'saldo de vacaciones' }, `saldo ${num2(v.saldo)}`);
+      return h('div', { class: 'card', id: 'b-vac-hoy' },
+        h('h3', {}, `De vacaciones hoy (${deVac.length})`),
+        deVac.length ? deVac.map(v => h('div', { class: 'item vac-hoy', 'data-tid': v.trabajador_id }, h('div', { class: 'row' }, h('strong', { class: 'grow' }, v.nombre), saldoV(v)),
+          h('div', { class: 'muted' }, `desde ${dmy(v.inicio)} · ${hab(v.dias_habiles)} · hasta el ${dmy(v.termino)} (${quedan(v)})`)))
+          : h('p', { class: 'muted' }, 'Nadie de vacaciones hoy.'),
+        otras.length > 0 && h('p', { class: 'muted', id: 'vac-con-otra' }, 'Con vacaciones asignadas hoy, pero no se cuentan aquí: ' +
+          otras.map(v => `${v.nombre} (hoy tiene ${v.tambien_hoy}${v.tambien_hoy === 'licencia' ? ', sale en Licencias vigentes' : ''})`).join('; ') + '.'),
+        h('h4', {}, `Próximas vacaciones, 7 días (${prox.length})`),
+        prox.length ? prox.map(v => h('div', { class: 'item vac-prox', 'data-tid': v.trabajador_id }, h('div', { class: 'row' }, h('strong', { class: 'grow' }, v.nombre), saldoV(v)),
+          h('div', { class: 'muted' }, `${v.dias_para_empezar === 1 ? 'empieza mañana' : 'empieza en ' + v.dias_para_empezar + ' días'}, el ${dmy(v.inicio)} · hasta el ${dmy(v.termino)} · ${hab(v.dias_habiles)}`)))
+          : h('p', { class: 'muted' }, 'Nadie empieza vacaciones en los próximos 7 días.'),
+        h('p', { class: 'muted' }, `Días hábiles (${regla()}): la misma cuenta con que se descuentan del saldo; sábados, domingos y feriados no bajan el contador. Saldo = el de «Ver saldos»: ya tiene descontadas todas las vacaciones asignadas, también estas.`));
     }
     // 015: preguntas para la gerencia (opciones cerradas a/b/c y una nota). Respondida: sale de pendientes y queda en el historial.
     function bloquePreguntas(lista) {
@@ -421,6 +446,10 @@
         } else if (on) {
           if (EXCL.includes(c)) for (const o of EXCL.filter(x => x !== c)) if (get(tid, o)) await quitar(tid, o);
           await ok(sb.from('registros').upsert({ trabajador_id: tid, fecha, criterio: c, minutos: min || 0 }, { onConflict: 'trabajador_id,fecha,criterio' }));
+          // 022: el feriado se anota con la hora extra incluida; el Resumen resta la extra del mismo día (no se cuenta dos veces)
+          { const ex = get(tid, 'hora_extra'), fe = get(tid, 'feriado'), fer = c === 'feriado' ? min : fe && fe.minutos, ext = c === 'hora_extra' ? min : ex && ex.minutos;
+            if (fer > 0 && ext > 0 && !(c === 'feriado' && ex && ex.aprobado === false))
+              aviso(`Feriado ${fmtMin(fer).trim()} incluye ${fmtMin(ext).trim()} de hora extra: el Resumen contará ${fmtMin(Math.max(0, fer - ext)).trim()} de feriado y ${fmtMin(ext).trim()} de extra.`, false); }
           if (c === 'hora_extra' && min > 120) aviso('Más de 2 horas extra en un día: revisa que sea correcto.', true);
         } else await quitar(tid, c);
         edit = null; await cargar();
@@ -430,13 +459,15 @@
       const cur = get(t.id, c); const m = cur ? cur.minutos : 0;
       const hh = h('input', { type: 'number', min: 0, max: 16, value: Math.floor(m / 60), 'aria-label': 'Horas' });
       const mm = h('input', { type: 'number', min: 0, max: 59, step: 5, value: m % 60, 'aria-label': 'Minutos' });
-      return h('div', { class: 'inline' }, hh, 'h', mm, 'min',
+      const ed = h('div', { class: 'inline' }, hh, 'h', mm, 'min',
         h('button', { class: 'btn sm', onclick: () => {
           const tot = Number(hh.value || 0) * 60 + Number(mm.value || 0);
           if (!(tot > 0) || tot > 16 * 60) return aviso('Ingresa un tiempo mayor que 0 y de hasta 16 horas.', true);
           marcar(t.id, c, true, tot);
         } }, 'Guardar'),
         cur && h('button', { class: 'btn sm sec', onclick: () => marcar(t.id, c, false) }, 'Quitar'));
+      // 022: recordatorio al anotar horas de feriado
+      return c === 'feriado' ? h('div', {}, ed, h('p', { class: 'muted', id: 'ayuda-feriado' }, 'Anota todas las horas trabajadas ese feriado, incluida la hora extra: el Resumen resta la hora extra del mismo día y la paga como extra (no se cuenta dos veces).')) : ed;
     }
     // Monto propio de un turno (006): vacío = valor habitual de la empresa. La encargada no ve nada de esto.
     function montoTurno(t) {
@@ -779,7 +810,8 @@
       const jornada = r => r.horas_semanales == null ? '—' : (r.tipo_jornada === 'part_time' ? 'PT ' : '') + Number(r.horas_semanales) + ' h';
       const sinContrato = res.filter(r => est(r) === 'pendiente').length;
       const sinValor = res.reduce((a, r) => a + Number(r.turnos_sin_valor || 0), 0);
-      fill(cuerpo, 
+      const repetidos = bonosRepetidos(bfs, id => (trab.find(t => t.id === id) || {}).nombre, ini, fin);   // 27-dic: bono fijo repetido (solo aviso)
+      fill(cuerpo,
         pend.length > 0 && h('div', { class: 'card' }, h('h3', {}, `Horas extra por aprobar (${pend.length})`),
           pend.map(r => h('div', { class: 'row', style: 'margin-top:8px' }, h('span', { class: 'grow' }, `${nom(r.trabajador_id)} · ${r.fecha} · ${fmtMin(r.minutos)}`),
             h('button', { class: 'btn sm', onclick: () => run(async () => { await ok(sb.from('registros').update({ aprobado: true }).eq('id', r.id)); await cargar(); }) }, 'Aprobar'),
@@ -788,6 +820,8 @@
         sinValor > 0 && h('div', { class: 'msg err' }, `${sinValor} turno(s) extra sin valor definido: define el valor del turno más abajo.`),
         h('h2', {}, 'Resumen del mes'),
         h('p', { id: 'periodo' }, h('strong', {}, `Periodo: ${dmy(per.desde)} al ${dmy(per.hasta)}`), h('span', { class: 'muted' }, ' · lo posterior entra en el mes siguiente')),
+        repetidos.length > 0 && h('div', { class: 'msg aviso', id: 'aviso-bonos-repetidos', role: 'alert' },
+          repetidos.map(c => h('div', { class: 'bono-repetido', 'data-persona': c.persona, style: 'margin:6px 0' }, h('strong', {}, 'Ojo:'), textoRepetido(c).slice(4)))),
         h('div', { class: 'scroll' }, h('table', {},
           h('thead', {}, h('tr', {}, ['Persona', 'Estado', 'Jornada', 'Días pag.', 'Asist.', 'Aus.', 'Lic.', 'Base mes', 'Valor hora', 'Extra aprob.', 'Extra mes ant.', 'Extra pend.', 'Pago extra', 'Horas feriado', 'Domingos', 'Pago dom.',
             'Colación', 'Movil.', 'Bonos fijos', 'Bonos var.', 'Turnos', 'Pago turnos', 'Consumo', 'Consumo sin desc.', '% sueldo', 'Anticipos', 'Cuotas prést.', 'Otros desc.',
@@ -845,6 +879,33 @@
           h('button', { class: 'btn sm sec', onclick: () => run(async () => { await ok(sb.from('horas_mes_anterior').delete().eq('id', f.id).select()); await cargar(); }) }, 'Quitar'))),
         h('div', { class: 'field' }, t), h('div', { class: 'inline' }, hh, 'h', mm, 'min'), h('button', { class: 'btn', onclick: guardar }, 'Guardar horas'));
     }
+    // 27-dic (Pablo: NO bloquear, solo AVISAR): un bono fijo con el MISMO concepto dos veces para la misma persona se paga dos
+    // veces. Mismo concepto = sin distinguir mayúsculas, tildes ni espacios de más. Cuenta solo si las fechas de los dos se
+    // cruzan dentro del mes visto (las versiones de un «Cambiar monto» van una después de la otra: no avisan).
+    function conceptoN(s) { return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim(); }
+    function seCruzan(a, b, ini = '0000-01-01', fin = '9999-12-31') {   // fechas 'AAAA-MM-DD': se comparan como texto
+      const desde = [a.vigente_desde, b.vigente_desde, ini].sort()[2], hasta = [a.vigente_hasta || '9999-12-31', b.vigente_hasta || '9999-12-31', fin].sort()[0];
+      return desde <= hasta;
+    }
+    function nVeces(n) { return ({ 2: 'dos', 3: 'tres', 4: 'cuatro', 5: 'cinco' })[n] || String(n); }
+    function yLista(l) { return l.length > 1 ? l.slice(0, -1).join(', ') + ' y ' + l[l.length - 1] : l.join(''); }
+    function bonosRepetidos(bfs, nom, ini, fin) {
+      const grupos = new Map();
+      for (const b of bfs) {
+        if (!nom(b.trabajador_id) || b.vigente_desde > fin || (b.vigente_hasta && b.vigente_hasta < ini)) continue;
+        const k = b.trabajador_id + '|' + conceptoN(b.nombre); grupos.set(k, [...(grupos.get(k) || []), b]);
+      }
+      const casos = [];
+      for (const g of grupos.values()) {
+        const rep = g.filter(a => g.some(b => b !== a && seCruzan(a, b, ini, fin)));
+        if (rep.length > 1) casos.push({ persona: nom(rep[0].trabajador_id), concepto: rep[0].nombre, montos: rep.map(b => Number(b.monto)) });
+      }
+      return casos.sort((a, b) => a.persona.localeCompare(b.persona, 'es'));
+    }
+    function textoRepetido(c) {
+      const n = nVeces(c.montos.length);
+      return `Ojo: ${c.persona} tiene el bono «${c.concepto}» ${n} veces este mes (${yLista(c.montos.map(clp))}). Se pagarían los ${n}. Si es un error, elimina uno en Bonos.`;
+    }
     // Bono: la gerencia elige fijo (todos los meses, con vigencia; tabla bonos_fijos) o variable (solo el mes; movimientos tipo bono)
     function formBono(trab, ini, fin, bfs, bvs) {
       const nom = id => (trab.find(t => t.id === id) || {}).nombre;
@@ -861,14 +922,40 @@
       const soloFijo = h('div', {}, h('div', { class: 'field' }, h('label', {}, 'Vigente desde'), desde), h('div', { class: 'field' }, h('label', {}, 'Vigente hasta (opcional)'), hasta),
         h('label', { class: 'row', style: 'margin:0 0 10px' }, pr, 'Se prorratea por días pagados'), h('div', { class: 'field' }, og));
       tb.addEventListener('change', () => { soloFijo.hidden = tb.value !== 'fijo'; });
+      // 27-dic: si el bono fijo nuevo repite el concepto de otro de la misma persona con fechas que se cruzan, se avisa y se pide
+      // «¿Guardar igual?» antes de guardar (no se bloquea). Se guarda exactamente lo revisado; si se cambia un dato, el paso se cierra.
+      const conf = h('div');
+      [t, tb, cpt, m, desde, hasta, pr, og].forEach(e => { e.addEventListener('input', () => fill(conf)); e.addEventListener('change', () => fill(conf)); });
+      const insertar = async x => {
+        if (x.tipo === 'fijo') await ok(sb.from('bonos_fijos').insert({ trabajador_id: x.tid, nombre: x.c, monto: x.v, prorratea: x.pr, vigente_desde: x.desde, vigente_hasta: x.hasta, origen: x.og }));
+        else await ok(sb.from('movimientos').insert({ trabajador_id: x.tid, mes: ini, tipo: 'bono', monto: x.v, concepto: x.c }));
+        aviso(`Bono ${x.tipo} guardado: ${x.c} ${clp(x.v)}.`, false); await cargar();
+      };
+      const pedirConfirmacion = (x, ya) => {
+        const dsc = b => `${clp(b.monto)} desde el ${dmy(b.vigente_desde)}${b.vigente_hasta ? ' hasta el ' + dmy(b.vigente_hasta) : ', sin término'}`;
+        const yaRepetido = ya.some(a => ya.some(b => b !== a && seCruzan(a, b, x.desde, x.hasta || undefined)));
+        fill(conf, h('div', { class: 'msg aviso', id: 'confirmar-bono-repetido', role: 'alert', style: 'margin-top:10px' },
+          h('strong', {}, 'Ojo:'), ` ${nom(x.tid)} ya tiene el bono «${ya[0].nombre}» (${ya.map(dsc).join('; ')}). Si guardas este (${clp(x.v)} desde el ${dmy(x.desde)}), `
+            + (yaRepetido ? 'tendría ese bono más de dos veces y se pagarían todos. ' : 'tendría ese bono dos veces y se pagarían los dos. ')
+            + 'Si solo cambió el monto, usa «Cambiar monto» en el bono que ya tiene. ',
+          h('strong', {}, 'Ya tiene este bono. ¿Guardar igual?'),
+          h('div', { class: 'row', style: 'margin-top:8px' },
+            h('button', { class: 'btn sm', onclick: e => { e.currentTarget.disabled = true; fill(conf); run(() => insertar(x)); } }, 'Sí, guardar igual'),
+            h('button', { class: 'btn sm sec', onclick: () => fill(conf) }, 'No, cancelar'))));
+      };
       const guardar = () => {
+        fill(conf);
         const v = Number(m.value), c = cpt.value.trim();
         if (!t.value || !c || !Number.isInteger(v) || v < 1) return aviso('Bono: elige persona, escribe el concepto y un monto entero mayor que 0.', true);
         if (tb.value === 'fijo' && (!desde.value || (hasta.value && hasta.value < desde.value))) return aviso('Bono fijo: revisa las fechas de vigencia.', true);
+        const x = { tipo: tb.value, tid: t.value, c, v, pr: pr.checked, desde: desde.value, hasta: hasta.value || null, og: og.value };
         run(async () => {
-          if (tb.value === 'fijo') await ok(sb.from('bonos_fijos').insert({ trabajador_id: t.value, nombre: c, monto: v, prorratea: pr.checked, vigente_desde: desde.value, vigente_hasta: hasta.value || null, origen: og.value }));
-          else await ok(sb.from('movimientos').insert({ trabajador_id: t.value, mes: ini, tipo: 'bono', monto: v, concepto: c }));
-          aviso(`Bono ${tb.value} guardado: ${c} ${clp(v)}.`, false); await cargar();
+          if (x.tipo === 'fijo') {
+            const ya = (await ok(sb.from('bonos_fijos').select('*').eq('trabajador_id', x.tid).order('vigente_desde')))
+              .filter(b => conceptoN(b.nombre) === conceptoN(x.c) && seCruzan(b, { vigente_desde: x.desde, vigente_hasta: x.hasta }));
+            if (ya.length) return pedirConfirmacion(x, ya);
+          }
+          await insertar(x);
         });
       };
       // 017: el aviso del último cambio va junto al bono (después de recargar); los cambios ya programados para meses siguientes
@@ -894,7 +981,7 @@
       return h('div', { class: 'card', id: 'card-bono' }, h('h3', {}, 'Bonos'),
         h('p', { class: 'muted' }, 'Fijo: se paga cada mes mientras esté vigente (prorrateado por días si corresponde). Variable: solo en el mes elegido arriba.'),
         h('div', { class: 'field' }, t), h('div', { class: 'field' }, tb), h('div', { class: 'field' }, cpt), h('div', { class: 'field' }, m), soloFijo,
-        h('button', { class: 'btn', onclick: guardar }, 'Guardar bono'),
+        h('button', { class: 'btn', onclick: guardar }, 'Guardar bono'), conf,
         h('h3', { style: 'margin-top:14px' }, `Bonos fijos vigentes (${fijos.length})`), avTop,
         fijos.length ? items : h('div', { class: 'muted' }, 'Ninguno.'),
         h('h3', { style: 'margin-top:10px' }, `Bonos variables del mes (${vars.length})`),
