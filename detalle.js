@@ -124,7 +124,14 @@
           return { lineas: f.map(x => [fmtMin(x.minutos).trim(), x.nota ? h('span', { class: 'muted' }, ' · ' + x.nota) : h('span', { class: 'muted' }, ' · sin nota')]),
             comparar: [['', suma(f, 'minutos'), r.min_mes_anterior, fmtMin]], nota: 'No alcanzaron a entrar en el corte anterior: se cargan como un total, sin fechas, y se pagan como hora extra en este mes.' }; } },
         feriado: { titulo: 'Horas trabajadas en feriado', armar: (D, r) => { const [si, no] = separa(de(D, 'feriado'), 'feriado');
-          return { lineas: si.map(lMin), comparar: [['', suma(si, 'minutos'), r.min_feriado, fmtMin]], aparte: [yaPagado(no, lMin)], nota: 'Van al contador; la app no calcula su pago.' }; } },
+          // 022 (Pablo, 27-dic): la hora extra se paga como extra, no como feriado → feriado mostrado = anotado − hora extra (aprobada o por
+          // aprobar; la rechazada no) de ese mismo día, sin bajar de 0. Lo anotado en el registro no cambia (se corrige con «Corregir»).
+          const exDia = f => de(D, 'hora_extra').filter(e => e.fecha === f && e.aprobado !== false).reduce((n, e) => n + num(e.minutos), 0);
+          const neto = x => Math.max(0, num(x.minutos) - exDia(x.fecha));
+          const lNeto = x => [h('span', { class: 'det-dia' }, dia(x.fecha)), ' · ' + fmtMin(neto(x)).trim(),
+            exDia(x.fecha) > 0 ? h('span', { class: 'muted' }, ` (anotado ${fmtMin(x.minutos).trim()} − ${fmtMin(Math.min(num(x.minutos), exDia(x.fecha))).trim()} de hora extra, que se paga como extra)`) : null, nota(x)];
+          return { lineas: si.filter(x => neto(x) > 0).map(lNeto), comparar: [['', suma(si, neto), r.min_feriado, fmtMin]], aparte: [yaPagado(no, lMin)],
+            nota: 'No incluye la hora extra de ese día (se paga como extra, no se cuenta dos veces). Van al contador; la app no calcula su pago.' }; } },
         domingos: { titulo: 'Domingos trabajados', armar: (D, r) => { const [si, no] = separa(de(D, 'asistencia').filter(x => dow(x.fecha) === 0), 'domingo');
           return { lineas: si.map(lDia), comparar: [['', si.length, r.n_domingos, nDom]], aparte: [yaPagado(no, lDia)],
             nota: r.tipo_jornada === 'part_time' && num(r.pago_domingos) === 0 ? 'Part time: no lleva recargo de domingo.' : 'Cada «Asistió» en domingo paga el recargo, sin aprobación.' }; } },
