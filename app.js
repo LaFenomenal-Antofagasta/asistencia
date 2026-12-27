@@ -744,7 +744,8 @@
       const [res, trab, pend, par, vt, bfs, bvs, hant, agu, pres] = await Promise.all([
         ok(sb.rpc('resumen_mensual', { p_empresa: S.empresa.id, p_mes: ini })),
         ok(sb.from('trabajadores').select('id,nombre').eq('empresa_id', S.empresa.id).eq('activo', true).order('nombre')),
-        ok(sb.from('registros').select('*').eq('empresa_id', S.empresa.id).eq('criterio', 'hora_extra').is('aprobado', null).gte('fecha', per.desde).lte('fecha', per.hasta).order('fecha')),
+        ok(sb.from('registros').select('*').eq('empresa_id', S.empresa.id).eq('criterio', 'hora_extra').is('aprobado', null).gte('fecha', per.desde).lte('fecha', per.hasta).order('fecha'))
+          .then(l => l.filter(r => r.pagado_fuera !== true)),   // 016: lo ya pagado fuera no se aprueba aquí (sin la columna, no filtra nada)
         ok(sb.from('parametros').select('*').eq('empresa_id', S.empresa.id).maybeSingle()),
         ok(sb.from('valores_turno').select('*').eq('empresa_id', S.empresa.id).order('vigente_desde', { ascending: false })),
         ok(sb.from('bonos_fijos').select('*').lte('vigente_desde', fin).order('vigente_desde')),
@@ -791,7 +792,9 @@
         h('p', { class: 'muted' }, `Consumo sobre ${tope}% del sueldo se marca en rojo (tope por confirmar con el contador). Esto no es el sueldo líquido: no incluye AFP, salud, impuesto ni gratificación. Art. 22: sin valor hora, horas extra ni domingos. Domingos: cada día con asistencia en domingo se paga (por calendario, sin aprobación), salvo al part time. Pago extra incluye las horas del mes anterior. Horas feriado: las trabajadas en feriado; van al contador, la app no calcula su pago. Asistencia, horas, turnos y consumos se cuentan por el periodo de corte; bonos, anticipos y cuotas, por el mes. «Consumo» es lo que se descuenta; «sin desc.» se anota y no se descuenta. Bonos fijos y variables van en columnas separadas: no se suman entre sí.`),
         hayAguinaldo && h('p', { class: 'msg', id: 'nota-aguinaldo' }, `Aguinaldo pagado: ${res.filter(r => aguinaldo(r.trabajador_id) > 0).length} persona(s), ${clp(res.reduce((s, r) => s + aguinaldo(r.trabajador_id), 0))}. Es solo informativo (se pagó fuera de la plataforma): no se suma ni se resta en ninguna columna ni en el cierre.`),
         cardPrestamos(pres),
-        formHorasAnt(trab, ini, hant), formBono(trab, ini, fin, bfs, bvs), formMov(trab, ini), formTurno(vt));
+        formHorasAnt(trab, ini, hant), formBono(trab, ini, fin, bfs, bvs), formMov(trab, ini), cardMovimientos(trab, ini), formTurno(vt));
+      // 26-dic: cada cifra del Resumen se toca para ver a qué días o movimientos corresponde (vive en detalle.js)
+      if (window.DetalleResumen) window.DetalleResumen({ h, fill, sb, ok, clp, dmy, fmtMin }, cuerpo.querySelector('.scroll table'), { res, per, ini, fin, par, vt, bfs, hant });
     }
     // 015: préstamos con la cuota del mes (N.º y saldo después de pagarla). Va por mes calendario, no por el corte del 25.
     function cardPrestamos(pres) {
@@ -854,40 +857,91 @@
           aviso(`Bono ${tb.value} guardado: ${c} ${clp(v)}.`, false); await cargar();
         });
       };
+      // 017: el aviso del último cambio va junto al bono (después de recargar); los cambios ya programados para meses siguientes
+      // (versiones que parten después de este mes) se piden aparte y se muestran bajo su bono
+      const progs = new Map(), items = fijos.map(b => itemBonoFijo(b, nom, ini, fin, progs));
+      const avTop = avisoBono && !avisoBono.visto && h('div', { class: 'msg ' + (avisoBono.err ? 'err' : 'ok'), id: 'aviso-bono', role: 'status' }, avisoBono.texto);
+      avisoBono = null;
+      if (fijos.length) ok(sb.from('bonos_fijos').select('*').gte('vigente_desde', primeroMesSig(ini)).order('vigente_desde')).then(fut => {
+        for (const b of fijos) {
+          const cad = []; let cur = b, sig;
+          while (cur.vigente_hasta && (sig = fut.filter(x => x.trabajador_id === b.trabajador_id && x.vigente_desde === masDias(cur.vigente_hasta, 1)).sort((x, y) => (x.nombre === cur.nombre ? -1 : 0) - (y.nombre === cur.nombre ? -1 : 0))[0]) && cad.length < 12) { cad.push(sig); cur = sig; }
+          if (cad.length) fill(progs.get(b.id), 'Cambio ya programado: ' + cad.map(x => `desde el ${dmy(x.vigente_desde)} queda en ${clp(x.monto)}`).join('; ') + '.');
+        }
+      }).catch(() => {});
       return h('div', { class: 'card', id: 'card-bono' }, h('h3', {}, 'Bonos'),
         h('p', { class: 'muted' }, 'Fijo: se paga cada mes mientras esté vigente (prorrateado por días si corresponde). Variable: solo en el mes elegido arriba.'),
         h('div', { class: 'field' }, t), h('div', { class: 'field' }, tb), h('div', { class: 'field' }, cpt), h('div', { class: 'field' }, m), soloFijo,
         h('button', { class: 'btn', onclick: guardar }, 'Guardar bono'),
-        h('h3', { style: 'margin-top:14px' }, `Bonos fijos vigentes (${fijos.length})`),
-        fijos.length ? fijos.map(b => itemBonoFijo(b, nom, ini, fin)) : h('div', { class: 'muted' }, 'Ninguno.'),
+        h('h3', { style: 'margin-top:14px' }, `Bonos fijos vigentes (${fijos.length})`), avTop,
+        fijos.length ? items : h('div', { class: 'muted' }, 'Ninguno.'),
         h('h3', { style: 'margin-top:10px' }, `Bonos variables del mes (${vars.length})`),
         vars.length ? vars.map(b => h('div', { class: 'muted', style: 'margin:4px 0' }, `${nom(b.trabajador_id)} · ${b.concepto || 'sin concepto'} · ${clp(b.monto)}`)) : h('div', { class: 'muted' }, 'Ninguno.'),
+        vars.length > 0 && h('p', { class: 'muted' }, 'Para corregir un bono variable: «Corregir anticipos, cuotas, descuentos y bonos variables», más abajo.'),
         terminados.length > 0 && h('details', { style: 'margin-top:10px' }, h('summary', { style: 'min-height:40px;cursor:pointer' }, `Historial: bonos fijos terminados (${terminados.length})`),
           terminados.map(b => h('div', { class: 'muted', style: 'margin:4px 0' }, `${nom(b.trabajador_id)} · ${b.nombre} · ${clp(b.monto)} · ${dmy(b.vigente_desde)} → ${dmy(b.vigente_hasta)}`))));
     }
     // Bono fijo (005): no se borra ni se sobrescribe. «Terminar» pone la fecha de término; «Cambiar monto» crea una versión nueva desde una fecha.
-    function itemBonoFijo(b, nom, ini, fin) {
+    // 017: el cambio rige desde el DÍA 1 de un mes (la base lo exige) y parte en el mes que se está viendo (antes proponía el mes
+    // siguiente y el mes visto seguía igual). Se muestra el efecto, se confirma antes de guardar y el aviso queda junto al bono.
+    const mesTxt = f => new Date(String(f).slice(0, 10) + 'T12:00:00').toLocaleDateString('es-CL', { month: 'long', year: 'numeric' });
+    const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+    let avisoBono = null;   // { tid, texto }: aviso del último cambio, se muestra en la tarjeta de Bonos después de recargar
+    function itemBonoFijo(b, nom, ini, fin, progs) {
       const acc = h('div');
       const terminar = () => {
         const f = h('input', { type: 'date', value: fin, 'aria-label': 'Termina el' });
         fill(acc, h('div', { class: 'sub', id: 'form-terminar-bono' }, h('div', { class: 'field' }, h('label', {}, 'Último día que se paga'), f),
           h('button', { class: 'btn sm', onclick: () => { if (!f.value) return aviso('Falta la fecha de término.', true);
-            run(async () => { await ok(sb.rpc('terminar_bono_fijo', { p_bono: b.id, p_hasta: f.value })); aviso(`Bono «${b.nombre}» terminado el ${dmy(f.value)} (queda en el historial).`, false); await cargar(); }); } }, 'Confirmar término')));
+            run(async () => { await ok(sb.rpc('terminar_bono_fijo', { p_bono: b.id, p_hasta: f.value })); const texto = `Bono «${b.nombre}» terminado el ${dmy(f.value)} (queda en el historial).`;
+              avisoBono = { tid: b.trabajador_id, texto }; aviso(texto, false); await cargar(); }); } }, 'Confirmar término')));
       };
       const cambiar = () => {
-        const d = h('input', { type: 'date', value: primeroMesSig(ini), 'aria-label': 'Nuevo monto desde' });
+        // meses posibles (siempre día 1): desde el mes visto —o el siguiente al inicio del bono, si partió este mes— mientras siga vigente
+        const meses = []; for (let f = b.vigente_desde >= ini ? primeroMesSig(b.vigente_desde) : ini; meses.length < 13 && (!b.vigente_hasta || f <= b.vigente_hasta); f = primeroMesSig(f)) meses.push(f);
+        if (!meses.length) return fill(acc, h('div', { class: 'sub msg aviso', id: 'form-cambiar-bono' }, `Este bono termina el ${dmy(b.vigente_hasta)}: en este mes no queda un día 1 desde el cual cambiarlo. Si desde el mes siguiente sigue con otro monto (cambio ya programado), ese monto se cambia viendo ese mes. Si el monto se anotó mal, avisa a Pablo (se corrige por SQL).`));
+        const d = h('select', { 'aria-label': 'Nuevo monto desde' }, meses.map(f => h('option', { value: f }, `${dmy(f)} (${mesTxt(f)})`)));
         const m = h('input', { type: 'number', inputmode: 'numeric', min: 1, value: b.monto, 'aria-label': 'Nuevo monto' });
         const c = h('input', { type: 'text', maxlength: 80, value: b.nombre, 'aria-label': 'Concepto del bono' });
-        fill(acc, h('div', { class: 'sub', id: 'form-cambiar-bono' }, h('div', { class: 'field' }, h('label', {}, 'Desde'), d), h('div', { class: 'field' }, h('label', {}, 'Monto (mes completo)'), m),
-          h('div', { class: 'field' }, h('label', {}, 'Concepto'), c),
-          h('button', { class: 'btn sm', onclick: () => { const v = Number(m.value);
-            if (!d.value || d.value <= b.vigente_desde) return aviso(`La fecha debe ser después del ${dmy(b.vigente_desde)}.`, true);
-            if (!Number.isInteger(v) || v < 1 || !c.value.trim()) return aviso('Escribe el concepto y un monto entero mayor que 0.', true);
-            run(async () => { await ok(sb.rpc('cambiar_bono_fijo', { p_bono: b.id, p_desde: d.value, p_nombre: c.value.trim(), p_monto: v, p_prorratea: b.prorratea, p_origen: b.origen }));
-              aviso(`Bono «${c.value.trim()}»: ${clp(v)} desde el ${dmy(d.value)}; antes sigue con ${clp(b.monto)}.`, false); await cargar(); }); } }, 'Guardar cambio')));
+        const efecto = h('p', { class: 'muted', id: 'bono-efecto' }), conf = h('div'), error = h('div', { class: 'msg err', role: 'alert', hidden: true });
+        const malo = t => { fill(conf); error.textContent = t; error.hidden = false; aviso(t, true); };
+        const nuevo = () => { const v = Number(m.value); return m.value !== '' && Number.isInteger(v) && v > 0 ? v : null; };
+        const pintar = () => { const f = d.value, y = nuevo() == null ? '—' : clp(nuevo());
+          fill(efecto, f === ini ? `${cap(mesTxt(ini))} queda en ${y} desde el ${dmy(f)}. Hasta el ${dmy(masDias(f, -1))} sigue con ${clp(b.monto)} (los meses anteriores no cambian).`
+            : `Este mes (${mesTxt(ini)}) sigue con ${clp(b.monto)} hasta el ${dmy(masDias(f, -1))}; desde el ${dmy(f)} queda en ${y}.`); };
+        d.addEventListener('change', pintar); m.addEventListener('input', pintar); pintar();
+        const confirmar = async (btn, v, cc) => {
+          btn.disabled = true; const f = d.value;
+          try {
+            const nid = await ok(sb.rpc('cambiar_bono_fijo', { p_bono: b.id, p_desde: f, p_nombre: cc, p_monto: v, p_prorratea: b.prorratea, p_origen: b.origen }));
+            if (!nid) throw new Error('la base no devolvió la versión nueva del bono (no quedó guardado)');
+            const cie = await ok(sb.from('cierres').select('mes,version').eq('empresa_id', S.empresa.id).gte('mes', f).order('mes')).catch(() => []);
+            const texto = `Guardado: el bono «${cc}» de ${nom(b.trabajador_id)} queda en ${clp(v)} desde el ${dmy(f)}. `
+              + (f === ini ? `${cap(mesTxt(ini))} ya se calcula con ${clp(v)}.` : `Este mes (${mesTxt(ini)}) sigue con ${clp(b.monto)}; el cambio se ve desde ${mesTxt(f)}.`)
+              + (cie.length ? ` Ojo: ${[...new Set(cie.map(x => mesTxt(x.mes)))].join(', ')} ya tiene cierre: hay que volver a cerrar.` : '');
+            avisoBono = { tid: b.trabajador_id, texto, cambio: true }; aviso(texto, false); await cargar();
+          } catch (e) { btn.disabled = false; malo(msgErr(e)); }
+        };
+        const revisar = () => {
+          error.hidden = true; const v = nuevo(), cc = c.value.trim();
+          if (v == null || !cc) return malo('Escribe el concepto y un monto entero mayor que 0.');
+          if (v === b.monto && cc === b.nombre) return malo('No cambiaste ni el monto ni el concepto.');
+          fill(conf, h('div', { class: 'msg aviso', id: 'confirmar-bono', role: 'alert' },
+            `Vas a cambiar el bono «${cc}» de ${nom(b.trabajador_id)} de ${clp(b.monto)} a ${clp(v)} desde el ${dmy(d.value)}. ¿Confirmas?`,
+            h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'btn sm', onclick: e => confirmar(e.currentTarget, v, cc) }, 'Sí, cambiar'),
+              h('button', { class: 'btn sm sec', onclick: () => fill(conf) }, 'No, volver'))));
+        };
+        fill(acc, h('div', { class: 'sub', id: 'form-cambiar-bono' }, h('div', { class: 'field' }, h('label', {}, 'Desde (siempre el día 1 de un mes)'), d),
+          h('div', { class: 'field' }, h('label', {}, 'Monto (mes completo)'), m), h('div', { class: 'field' }, h('label', {}, 'Concepto'), c),
+          b.vigente_desde >= ini && h('p', { class: 'muted' }, `Este bono partió el ${dmy(b.vigente_desde)}: un cambio rige desde el mes siguiente. Si el monto se anotó mal desde el inicio, avisa a Pablo (se corrige por SQL).`),
+          efecto, h('button', { class: 'btn sm', onclick: revisar }, 'Guardar cambio'), error, conf));
       };
+      const pe = h('div', { class: 'muted bono-prog' }); progs.set(b.id, pe);
+      const av = avisoBono && avisoBono.tid === b.trabajador_id && !avisoBono.visto ? (avisoBono.visto = true, avisoBono) : null;
       return h('div', { class: 'item', 'data-bono': b.nombre },
-        h('div', { class: 'muted', style: 'margin:4px 0' }, `${nom(b.trabajador_id)} · ${b.nombre} · ${clp(b.monto)} · desde ${b.vigente_desde}${b.vigente_hasta ? ' hasta ' + b.vigente_hasta : ''}${b.prorratea ? '' : ' · sin prorrateo'}`),
+        h('div', { class: 'row', style: 'margin:4px 0' }, h('span', { class: 'grow' }, `${nom(b.trabajador_id)} · ${b.nombre}`), h('strong', { class: 'monto-mes' }, `${clp(b.monto)} en ${mesTxt(ini)}`)),
+        h('div', { class: 'muted' }, `desde ${dmy(b.vigente_desde)}${b.vigente_hasta ? ' hasta ' + dmy(b.vigente_hasta) : ''}${b.prorratea ? '' : ' · sin prorrateo'}`), pe,
+        av && h('div', { class: 'msg ok', id: 'aviso-bono', role: 'status' }, av.texto),
         h('div', { class: 'row' }, h('button', { class: 'btn sm sec', onclick: terminar }, 'Terminar'), h('button', { class: 'btn sm sec', onclick: cambiar }, 'Cambiar monto')), acc);
     }
     function formMov(trab, ini) {
@@ -896,6 +950,71 @@
       const m = h('input', { type: 'number', inputmode: 'numeric', min: 1, placeholder: 'Monto', 'aria-label': 'Monto' }); const n = h('input', { type: 'text', placeholder: 'Nota (opcional)', maxlength: 120, 'aria-label': 'Nota' });
       return h('div', { class: 'card' }, h('h3', {}, 'Anticipo, cuota o descuento del mes'), h('div', { class: 'field' }, t), h('div', { class: 'field' }, tp), h('div', { class: 'field' }, m), h('div', { class: 'field' }, n),
         h('button', { class: 'btn', onclick: () => { const v = Number(m.value); if (!t.value || !Number.isInteger(v) || v < 1) return aviso('Elige persona y un monto entero mayor que 0.', true); run(async () => { await ok(sb.from('movimientos').insert({ trabajador_id: t.value, mes: ini, tipo: tp.value, monto: v, nota: n.value.trim() || null })); m.value = ''; n.value = ''; aviso('Guardado.', false); await cargar(); }); } }, 'Guardar'));
+    }
+    // 017: corregir anticipos, cuotas, descuentos y bonos variables del mes: solo monto y nota (la persona, el mes y el tipo no
+    // cambian). Se confirma antes de guardar y la base guarda el monto anterior (movimientos_historial). Con el mes ya cerrado
+    // también se corrige (gerente y admin; la encargada nunca), pero hay que volver a cerrar. El aguinaldo pagado es solo
+    // informativo: no aparece aquí. No hay «eliminar».
+    const TIPO_MOV = { anticipo: 'Anticipo / quincena', cuota_prestamo: 'Cuota de préstamo', descuento: 'Otro descuento', bono: 'Bono variable' };
+    let avisoMov = null;   // { id, texto, cierre }: aviso de la última corrección, junto al movimiento, después de recargar
+    function cardMovimientos(trab, ini) {
+      const nom = id => (trab.find(t => t.id === id) || {}).nombre;
+      const caja = h('div', {}, h('p', { class: 'muted' }, 'Cargando…'));
+      const av = avisoMov; avisoMov = null;
+      (async () => {
+        const [movs, cie] = await Promise.all([
+          ok(sb.from('movimientos').select('*').eq('mes', ini).in('tipo', Object.keys(TIPO_MOV))),
+          ok(sb.from('cierres').select('version').eq('empresa_id', S.empresa.id).eq('mes', ini).order('version', { ascending: false }))]);
+        const orden = Object.keys(TIPO_MOV);
+        const lista = movs.filter(x => nom(x.trabajador_id))
+          .sort((a, b) => nom(a.trabajador_id).localeCompare(nom(b.trabajador_id), 'es') || orden.indexOf(a.tipo) - orden.indexOf(b.tipo) || a.monto - b.monto);
+        const hist = lista.length ? await ok(sb.from('movimientos_historial').select('*').in('movimiento_id', lista.map(x => x.id)).order('cambiado_en')).catch(() => []) : [];
+        const ver = cie.length ? cie[0].version : null;
+        fill(caja, ver && h('div', { class: 'msg aviso', id: 'movs-cierre' }, `Este mes ya tiene cierre (versión ${ver}). Puedes corregir igual, pero después hay que volver a cerrar el mes en la pestaña Cierre.`),
+          lista.length ? lista.map(x => itemMov(x, nom, ver, hist.filter(y => y.movimiento_id === x.id), av && av.id === x.id ? av : null))
+            : h('p', { class: 'muted' }, 'No hay anticipos, cuotas, descuentos ni bonos variables cargados este mes.'));
+      })().catch(e => fill(caja, h('div', { class: 'msg err' }, msgErr(e))));
+      return h('div', { class: 'card', id: 'card-movs' }, h('h3', {}, 'Corregir anticipos, cuotas, descuentos y bonos variables'),
+        h('p', { class: 'muted' }, 'Los del mes elegido arriba. Se corrige el monto y la nota; la persona, el mes y el tipo no se cambian. Queda guardado el monto anterior.'), caja);
+    }
+    function itemMov(x, nom, ver, hist, av) {
+      const acc = h('div'), quien = nom(x.trabajador_id), tipo = TIPO_MOV[x.tipo].toLowerCase();
+      const editar = () => {
+        const m = h('input', { type: 'number', inputmode: 'numeric', min: 1, value: x.monto, 'aria-label': 'Monto corregido' });
+        const n = h('input', { type: 'text', maxlength: 300, value: x.nota || '', 'aria-label': 'Nota corregida' });
+        const conf = h('div'), error = h('div', { class: 'msg err', role: 'alert', hidden: true });
+        const malo = t => { fill(conf); error.textContent = t; error.hidden = false; };
+        const guardar = async (btn, v, nt) => {
+          btn.disabled = true;
+          try {
+            const d = await ok(sb.rpc('editar_movimiento', { p_id: x.id, p_monto: v, p_nota: nt || null }));
+            const r = Array.isArray(d) ? d[0] : d;   // como «Anular» de consumos: si la base no devuelve la fila, no quedó guardado
+            if (!r || r.id !== x.id) throw new Error('la base no devolvió el movimiento corregido (no quedó guardado)');
+            const texto = `Corregido: ${tipo} de ${quien}, ${clp(r.monto_anterior)} → ${clp(r.monto)}.`
+              + (r.cierre_version ? ` El cierre de este mes ya existe (versión ${r.cierre_version}): hay que volver a cerrar en la pestaña Cierre.` : '');
+            avisoMov = { id: x.id, texto, cierre: !!r.cierre_version }; aviso(texto, false); await cargar();
+          } catch (e) { btn.disabled = false; malo(msgErr(e)); aviso(msgErr(e), true); }
+        };
+        const revisar = () => {
+          error.hidden = true; const v = Number(m.value), nt = n.value.trim();
+          if (m.value === '' || !Number.isInteger(v) || v < 1) return malo('El monto debe ser un número entero mayor que 0.');
+          if (v === x.monto && nt === (x.nota || '').trim()) return malo('No cambiaste nada.');
+          fill(conf, h('div', { class: 'msg aviso', id: 'confirmar-mov', role: 'alert' },
+            `Vas a cambiar ${tipo} de ${quien} de ${clp(x.monto)} a ${clp(v)}` + (nt !== (x.nota || '').trim() ? ` y la nota a «${nt || 'sin nota'}»` : '') + '. ¿Confirmas?'
+              + (ver ? ` Este mes ya tiene cierre (versión ${ver}): después hay que volver a cerrar.` : ''),
+            h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'btn sm', onclick: e => guardar(e.currentTarget, v, nt) }, 'Sí, guardar corrección'),
+              h('button', { class: 'btn sm sec', onclick: () => fill(conf) }, 'No, volver'))));
+        };
+        fill(acc, h('div', { class: 'sub form-mov' }, h('div', { class: 'field' }, h('label', {}, 'Monto'), m), h('div', { class: 'field' }, h('label', {}, 'Nota'), n),
+          h('div', { class: 'row' }, h('button', { class: 'btn sm', onclick: revisar }, 'Revisar corrección'), h('button', { class: 'btn sm sec', onclick: () => fill(acc) }, 'Cancelar')), error, conf));
+      };
+      return h('div', { class: 'item mov', 'data-mov': x.id, 'data-persona': quien, 'data-tipo': x.tipo },
+        h('div', { class: 'row' }, h('strong', { class: 'grow' }, quien), h('span', { class: 'badge' }, TIPO_MOV[x.tipo])),
+        h('div', { class: 'row' }, h('span', { class: 'grow monto-mov' }, clp(x.monto) + (x.tipo === 'bono' ? ' · ' + (x.concepto || 'sin concepto') : '') + (x.nota ? ' · ' + x.nota : '')),
+          h('button', { class: 'btn sm sec', onclick: editar }, 'Editar')),
+        hist.map(y => h('div', { class: 'muted hist-mov' }, `Corregido el ${dmy(fechaCl(y.cambiado_en))}: antes ${clp(y.monto_anterior)}`
+          + ((y.nota_anterior || '') !== (y.nota_nueva || '') ? ` (nota anterior: «${y.nota_anterior || 'sin nota'}»)` : '') + '.')),
+        av && h('div', { class: 'msg ' + (av.cierre ? 'aviso' : 'ok'), id: 'aviso-mov', role: 'status' }, av.texto), acc);
     }
     function formTurno(vt) {
       const d = h('input', { type: 'date', value: hoy(), 'aria-label': 'Vigente desde' }); const a = h('input', { type: 'number', inputmode: 'numeric', min: 0, placeholder: 'Turno normal', 'aria-label': 'Valor turno normal' }); const b = h('input', { type: 'number', inputmode: 'numeric', min: 0, placeholder: 'Turno fin de semana', 'aria-label': 'Valor turno fin de semana' });

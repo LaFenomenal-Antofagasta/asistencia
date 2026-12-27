@@ -86,3 +86,18 @@ tr.dif td{background:#fdecec}
 .chip.opcion{text-align:left;border-radius:12px}
 .prestamo .cuota{font-weight:600;margin:2px 0}
 .aviso-prestamo{margin:6px 0 0}
+/* 26-dic: detalle de cada cifra del Resumen (detalle.js). La cifra que se puede tocar va subrayada, como enlace. */
+td.det-td{padding:0}
+.det-link{display:block;width:100%;min-height:36px;padding:7px 6px;border:0;background:none;text-align:right;white-space:nowrap;cursor:pointer;
+  color:var(--primary);font-weight:600;text-decoration-line:underline;text-decoration-style:dotted;text-decoration-thickness:1.5px;text-underline-offset:3px}
+.det-link:hover,.det-link.det-activo{background:color-mix(in srgb,var(--accent) 16%,#fff);text-decoration-style:solid}
+tr.det-fila>td{padding:0;text-align:left;white-space:normal;background:#f4f6fa;position:static}
+.det-panel{position:sticky;left:0;padding:10px 12px 12px;white-space:normal;text-align:left;font-size:.9rem;border-left:4px solid var(--accent)}
+.det-cab{display:flex;gap:8px;align-items:center;justify-content:space-between}
+.det-periodo{margin:4px 0 0}
+.det-lista{margin:6px 0;padding-left:18px} .det-lista li{margin:3px 0}
+.det-dia{font-weight:600}
+.det-total{margin:8px 0 0;color:var(--ok);font-weight:600}
+.det-no-calza{margin:8px 0 0;border:1.5px solid var(--bad)}
+.det-aparte{margin-top:8px;padding:8px 10px;border-radius:10px;background:#fdf0dc;color:#7a3d00}
+.det-aparte.fuera{background:#eef0f4;color:var(--muted)}
