@@ -370,7 +370,9 @@
   }
 
   // ---------- HOY: asistencia del día ----------
-  const EXCL = ['asistencia', 'ausencia', 'licencia'];
+  const EXCL = ['asistencia', 'ausencia', 'licencia', 'libre'];   // estado del día: uno solo (020: «Libre» cuenta como marcado)
+  // 020: «Libre» no convive con horas extra, turno ni feriado del mismo día (la base también lo rechaza)
+  const NO_CON_LIBRE = { hora_extra: 'hora extra', turno_extra: 'turno extra', feriado: 'horas de feriado' };
   async function vistaHoy(box) {
     const ger = esGer(); let desde = null;
     if (!ger) { try { desde = await desdeCajera(); } catch (e) { desde = hoy(); } }
@@ -386,7 +388,7 @@
       !ger && h('h2', {}, (fecha === hoy() ? 'Hoy, ' : '') + fechaLarga(fecha)),
       (ger || desde < hoy()) && h('div', { class: 'field' }, h('label', { for: 'f' }, 'Fecha'), h('input', { id: 'f', type: 'date', value: fecha, min: ger ? null : desde, max: hoy(), onchange: e => elegir(e.target.value) })),
       !ger && fecha !== hoy() && h('p', { class: 'msg err', id: 'aviso-atrasado' }, `Ojo: estás anotando el ${fechaLarga(fecha)}, no hoy.`),
-      esDomingo(fecha) && h('p', { class: 'msg', id: 'aviso-domingo' }, 'Domingo: cada «Asistió» de este día paga el recargo de domingo automáticamente (no hay que aprobarlo). El part time no lleva recargo.'),
+      esDomingo(fecha) && h('p', { class: 'msg', id: 'aviso-domingo' }, 'Domingo: cada «Asistió» de este día paga el recargo de domingo automáticamente (no hay que aprobarlo). El part time no lleva recargo. «Libre» no paga recargo.'),
       lista);
     let edit = null, trab = [], regs = [], montos = [], vts = [], lics = [];
     async function cargar() {
@@ -407,9 +409,16 @@
       if (!del || !del.length) throw new Error('No se pudo quitar el registro (¿el día ya no se puede corregir?)');
     }
     function marcar(tid, c, on, min) {
+      if (on && c === 'libre') { const o = Object.keys(NO_CON_LIBRE).find(k => get(tid, k)); if (o) return aviso(`Ese día ya tiene ${NO_CON_LIBRE[o]} anotado: quítalo antes de marcar «Libre».`, true); }
+      if (on && NO_CON_LIBRE[c] && get(tid, 'libre')) return aviso(`Ese día está marcado como «Libre»: quita «Libre» antes de anotar ${NO_CON_LIBRE[c]}.`, true);
       return run(async () => {
         aviso('');
-        if (on) {
+        if (on && c === 'libre') {
+          // 020: cambia «Asistió»/«Ausente» por «Libre» en UN paso (si la base no marca el libre, no se borra nada)
+          const d = await ok(sb.rpc('marcar_libre', { p_trabajador: tid, p_fecha: fecha }));
+          const r = Array.isArray(d) ? d[0] : d;
+          if (!r || r.criterio !== 'libre') throw new Error('la base no devolvió el día libre (no se marcó)');
+        } else if (on) {
           if (EXCL.includes(c)) for (const o of EXCL.filter(x => x !== c)) if (get(tid, o)) await quitar(tid, o);
           await ok(sb.from('registros').upsert({ trabajador_id: tid, fecha, criterio: c, minutos: min || 0 }, { onConflict: 'trabajador_id,fecha,criterio' }));
           if (c === 'hora_extra' && min > 120) aviso('Más de 2 horas extra en un día: revisa que sea correcto.', true);
@@ -468,6 +477,7 @@
             h('div', { class: 'chips' },
               chip('Asistió', estado === 'asistencia', () => marcar(t.id, 'asistencia', estado !== 'asistencia'), 's-asistencia'),
               chip('Ausente', estado === 'ausencia', () => marcar(t.id, 'ausencia', estado !== 'ausencia'), 's-ausencia'),
+              chip('Libre', estado === 'libre', () => marcar(t.id, 'libre', estado !== 'libre'), 's-libre'),   // 020: día libre (no cambia ningún pago)
               // «Licencia» ya no se marca a mano (se registra en Novedades): solo queda para quitar una marca antigua
               estado === 'licencia' && chip('Licencia', true, () => marcar(t.id, 'licencia', false), 's-licencia'),
               chip('Turno extra', !!get(t.id, 'turno_extra'), () => marcar(t.id, 'turno_extra', !get(t.id, 'turno_extra'))),
@@ -741,7 +751,7 @@
     add(box, h('div', { class: 'field' }, h('label', { for: 'ym' }, 'Mes que se paga'), h('input', { id: 'ym', type: 'month', value: ym, max: ultimo, onchange: e => { ym = e.target.value || ultimo; run(cargar); } })), cuerpo);
     async function cargar() {
       const ini = mesIni(ym), fin = mesFin(ym), per = await periodoDe(ym);
-      const [res, trab, pend, par, vt, bfs, bvs, hant, agu, pres] = await Promise.all([
+      const [res, trab, pend, par, vt, bfs, bvs, hant, agu, pres, libs] = await Promise.all([
         ok(sb.rpc('resumen_mensual', { p_empresa: S.empresa.id, p_mes: ini })),
         ok(sb.from('trabajadores').select('id,nombre').eq('empresa_id', S.empresa.id).eq('activo', true).order('nombre')),
         ok(sb.from('registros').select('*').eq('empresa_id', S.empresa.id).eq('criterio', 'hora_extra').is('aprobado', null).gte('fecha', per.desde).lte('fecha', per.hasta).order('fecha'))
@@ -753,7 +763,10 @@
         ok(sb.from('horas_mes_anterior').select('*').eq('mes', ini)),
         // 015: aguinaldo pagado (SOLO informativo: no se suma a ninguna columna) y préstamos con N.º de cuota y saldo
         ok(sb.from('movimientos').select('trabajador_id,monto').eq('mes', ini).eq('tipo', 'aguinaldo_pagado')).catch(() => []),
-        ok(sb.rpc('prestamos_estado', { p_empresa: S.empresa.id, p_mes: ini })).catch(() => null)]);
+        ok(sb.rpc('prestamos_estado', { p_empresa: S.empresa.id, p_mes: ini })).catch(() => null),
+        // 020: días libres del periodo (solo se muestran dentro de «Asist.»; no cambian ningún pago). Sin la 020 = 0.
+        ok(sb.rpc('dias_libres', { p_empresa: S.empresa.id, p_mes: ini })).catch(() => [])]);
+      res.forEach(r => { const l = (libs || []).find(x => x.trabajador_id === r.trabajador_id); r.dias_libres = l ? Number(l.libres) || 0 : 0; });
       const aguinaldo = id => agu.filter(a => a.trabajador_id === id).reduce((s, a) => s + Number(a.monto), 0);
       const hayAguinaldo = res.some(r => aguinaldo(r.trabajador_id) > 0);
       const tope = par ? Number(par.tope_descuento_pct) : 15;
@@ -778,9 +791,9 @@
         h('div', { class: 'scroll' }, h('table', {},
           h('thead', {}, h('tr', {}, ['Persona', 'Estado', 'Jornada', 'Días pag.', 'Asist.', 'Aus.', 'Lic.', 'Base mes', 'Valor hora', 'Extra aprob.', 'Extra mes ant.', 'Extra pend.', 'Pago extra', 'Horas feriado', 'Domingos', 'Pago dom.',
             'Colación', 'Movil.', 'Bonos fijos', 'Bonos var.', 'Turnos', 'Pago turnos', 'Consumo', 'Consumo sin desc.', '% sueldo', 'Anticipos', 'Cuotas prést.', 'Otros desc.',
-            ...(hayAguinaldo ? ['Aguinaldo pagado'] : [])].map(x => h('th', {}, x)))),
+            ...(hayAguinaldo ? ['Aguinaldo pagado'] : [])].map(x => h('th', x === 'Asist.' ? { title: 'Días trabajados: asistencia + días libres' } : {}, x)))),
           h('tbody', {}, res.map(r => h('tr', {}, h('td', {}, r.nombre), h('td', {}, estado(r)), h('td', {}, jornada(r)), h('td', {}, r.dias_pagados ?? '—'),
-            h('td', {}, r.dias_asistencia), h('td', {}, r.ausencias), h('td', {}, r.licencias),
+            h('td', {}, Number(r.dias_asistencia) + r.dias_libres), h('td', {}, r.ausencias), h('td', {}, r.licencias),   // 020: «Asist.» = asistencia + libres
             h('td', {}, plata(r, 'base_mes')), h('td', {}, plata(r, 'valor_hora', clp2)),
             h('td', {}, fmtMin(r.min_extra_aprobados)), h('td', {}, fmtMin(r.min_mes_anterior)), h('td', {}, fmtMin(r.min_extra_pendientes)), h('td', {}, plata(r, 'pago_horas_extra')), h('td', {}, fmtMin(r.min_feriado)),
             h('td', {}, String(r.n_domingos ?? 0)), h('td', {}, r.tipo_jornada === 'part_time' && Number(r.pago_domingos) === 0 ? h('span', { class: 'muted' }, 'no aplica') : plata(r, 'pago_domingos')),
@@ -789,12 +802,13 @@
             h('td', { style: r.consumo_pct_sueldo > tope ? 'color:var(--bad);font-weight:700' : '' }, r.consumo_pct_sueldo == null ? '—' : r.consumo_pct_sueldo + '%'),
             h('td', {}, clp(r.anticipos)), h('td', {}, clp(r.cuotas_prestamo)), h('td', {}, clp(r.otros_descuentos)),
             hayAguinaldo && h('td', { class: 'info' }, aguinaldo(r.trabajador_id) > 0 ? clp(aguinaldo(r.trabajador_id)) : '—')))))),
-        h('p', { class: 'muted' }, `Consumo sobre ${tope}% del sueldo se marca en rojo (tope por confirmar con el contador). Esto no es el sueldo líquido: no incluye AFP, salud, impuesto ni gratificación. Art. 22: sin valor hora, horas extra ni domingos. Domingos: cada día con asistencia en domingo se paga (por calendario, sin aprobación), salvo al part time. Pago extra incluye las horas del mes anterior. Horas feriado: las trabajadas en feriado; van al contador, la app no calcula su pago. Asistencia, horas, turnos y consumos se cuentan por el periodo de corte; bonos, anticipos y cuotas, por el mes. «Consumo» es lo que se descuenta; «sin desc.» se anota y no se descuenta. Bonos fijos y variables van en columnas separadas: no se suman entre sí.`),
+        h('p', { class: 'muted' }, `Consumo sobre ${tope}% del sueldo se marca en rojo (tope por confirmar con el contador). Esto no es el sueldo líquido: no incluye AFP, salud, impuesto ni gratificación. Art. 22: sin valor hora, horas extra ni domingos. «Asist.» = días trabajados: asistencia + días libres (el libre no cambia ningún pago: ni días pagados, domingos, horas ni turnos). Domingos: cada día con asistencia en domingo se paga (por calendario, sin aprobación), salvo al part time. Pago extra incluye las horas del mes anterior. Horas feriado: las trabajadas en feriado; van al contador, la app no calcula su pago. Asistencia, horas, turnos y consumos se cuentan por el periodo de corte; bonos, anticipos y cuotas, por el mes. «Consumo» es lo que se descuenta; «sin desc.» se anota y no se descuenta. Bonos fijos y variables van en columnas separadas: no se suman entre sí.`),
         hayAguinaldo && h('p', { class: 'msg', id: 'nota-aguinaldo' }, `Aguinaldo pagado: ${res.filter(r => aguinaldo(r.trabajador_id) > 0).length} persona(s), ${clp(res.reduce((s, r) => s + aguinaldo(r.trabajador_id), 0))}. Es solo informativo (se pagó fuera de la plataforma): no se suma ni se resta en ninguna columna ni en el cierre.`),
         cardPrestamos(pres),
         formHorasAnt(trab, ini, hant), formBono(trab, ini, fin, bfs, bvs), formMov(trab, ini), cardMovimientos(trab, ini), formTurno(vt));
       // 26-dic: cada cifra del Resumen se toca para ver a qué días o movimientos corresponde (vive en detalle.js)
-      if (window.DetalleResumen) window.DetalleResumen({ h, fill, sb, ok, clp, dmy, fmtMin }, cuerpo.querySelector('.scroll table'), { res, per, ini, fin, par, vt, bfs, hant });
+      // 019 (27-dic): la gerencia corrige, elimina y agrega días desde ese detalle; después se recarga el Resumen (cargar)
+      if (window.DetalleResumen) window.DetalleResumen({ h, fill, sb, ok, clp, dmy, fmtMin, ger: esGer(), aviso, msgErr, recargar: cargar }, cuerpo.querySelector('.scroll table'), { res, per, ini, fin, par, vt, bfs, hant, empresa: S.empresa.id });
     }
     // 015: préstamos con la cuota del mes (N.º y saldo después de pagarla). Va por mes calendario, no por el corte del 25.
     function cardPrestamos(pres) {
@@ -869,6 +883,14 @@
           if (cad.length) fill(progs.get(b.id), 'Cambio ya programado: ' + cad.map(x => `desde el ${dmy(x.vigente_desde)} queda en ${clp(x.monto)}`).join('; ') + '.');
         }
       }).catch(() => {});
+      // 018: versiones eliminadas (solo lectura). Si la 018 aún no está aplicada, la tabla no existe y no se muestra nada.
+      const elimBox = h('div');
+      ok(sb.from('bonos_fijos_eliminados').select('*').order('eliminado_en', { ascending: false })).then(el => {
+        el = el.filter(x => nom(x.trabajador_id));
+        if (el.length) fill(elimBox, h('details', { id: 'bonos-eliminados', style: 'margin-top:10px' }, h('summary', { style: 'min-height:40px;cursor:pointer' }, `Bonos fijos eliminados (${el.length})`),
+          el.map(x => h('div', { class: 'muted bono-eliminado', style: 'margin:4px 0' }, `${nom(x.trabajador_id)} · ${x.nombre} · ${clp(x.monto)} · ${dmy(x.vigente_desde)} → ${x.vigente_hasta ? dmy(x.vigente_hasta) : 'sin término'}`
+            + ` · eliminado el ${dmy(fechaCl(x.eliminado_en))}` + (x.anterior_id ? ' (la versión anterior volvió a cubrir esas fechas)' : '')))));
+      }).catch(() => {});
       return h('div', { class: 'card', id: 'card-bono' }, h('h3', {}, 'Bonos'),
         h('p', { class: 'muted' }, 'Fijo: se paga cada mes mientras esté vigente (prorrateado por días si corresponde). Variable: solo en el mes elegido arriba.'),
         h('div', { class: 'field' }, t), h('div', { class: 'field' }, tb), h('div', { class: 'field' }, cpt), h('div', { class: 'field' }, m), soloFijo,
@@ -879,9 +901,11 @@
         vars.length ? vars.map(b => h('div', { class: 'muted', style: 'margin:4px 0' }, `${nom(b.trabajador_id)} · ${b.concepto || 'sin concepto'} · ${clp(b.monto)}`)) : h('div', { class: 'muted' }, 'Ninguno.'),
         vars.length > 0 && h('p', { class: 'muted' }, 'Para corregir un bono variable: «Corregir anticipos, cuotas, descuentos y bonos variables», más abajo.'),
         terminados.length > 0 && h('details', { style: 'margin-top:10px' }, h('summary', { style: 'min-height:40px;cursor:pointer' }, `Historial: bonos fijos terminados (${terminados.length})`),
-          terminados.map(b => h('div', { class: 'muted', style: 'margin:4px 0' }, `${nom(b.trabajador_id)} · ${b.nombre} · ${clp(b.monto)} · ${dmy(b.vigente_desde)} → ${dmy(b.vigente_hasta)}`))));
+          terminados.map(b => h('div', { class: 'muted', style: 'margin:4px 0' }, `${nom(b.trabajador_id)} · ${b.nombre} · ${clp(b.monto)} · ${dmy(b.vigente_desde)} → ${dmy(b.vigente_hasta)}`))),
+        elimBox);
     }
-    // Bono fijo (005): no se borra ni se sobrescribe. «Terminar» pone la fecha de término; «Cambiar monto» crea una versión nueva desde una fecha.
+    // Bono fijo (005): no se sobrescribe. «Terminar» pone la fecha de término; «Cambiar monto» crea una versión nueva desde una fecha;
+    // «Eliminar» (018) quita una versión creada por error, con confirmación y registro.
     // 017: el cambio rige desde el DÍA 1 de un mes (la base lo exige) y parte en el mes que se está viendo (antes proponía el mes
     // siguiente y el mes visto seguía igual). Se muestra el efecto, se confirma antes de guardar y el aviso queda junto al bono.
     const mesTxt = f => new Date(String(f).slice(0, 10) + 'T12:00:00').toLocaleDateString('es-CL', { month: 'long', year: 'numeric' });
@@ -899,7 +923,7 @@
       const cambiar = () => {
         // meses posibles (siempre día 1): desde el mes visto —o el siguiente al inicio del bono, si partió este mes— mientras siga vigente
         const meses = []; for (let f = b.vigente_desde >= ini ? primeroMesSig(b.vigente_desde) : ini; meses.length < 13 && (!b.vigente_hasta || f <= b.vigente_hasta); f = primeroMesSig(f)) meses.push(f);
-        if (!meses.length) return fill(acc, h('div', { class: 'sub msg aviso', id: 'form-cambiar-bono' }, `Este bono termina el ${dmy(b.vigente_hasta)}: en este mes no queda un día 1 desde el cual cambiarlo. Si desde el mes siguiente sigue con otro monto (cambio ya programado), ese monto se cambia viendo ese mes. Si el monto se anotó mal, avisa a Pablo (se corrige por SQL).`));
+        if (!meses.length) return fill(acc, h('div', { class: 'sub msg aviso', id: 'form-cambiar-bono' }, `Este bono termina el ${dmy(b.vigente_hasta)}: en este mes no queda un día 1 desde el cual cambiarlo. Si desde el mes siguiente sigue con otro monto (cambio ya programado), ese monto se cambia viendo ese mes. Si el monto se anotó mal, puedes eliminar esta versión («Eliminar») y volver a hacer el cambio.`));
         const d = h('select', { 'aria-label': 'Nuevo monto desde' }, meses.map(f => h('option', { value: f }, `${dmy(f)} (${mesTxt(f)})`)));
         const m = h('input', { type: 'number', inputmode: 'numeric', min: 1, value: b.monto, 'aria-label': 'Nuevo monto' });
         const c = h('input', { type: 'text', maxlength: 80, value: b.nombre, 'aria-label': 'Concepto del bono' });
@@ -933,16 +957,53 @@
         };
         fill(acc, h('div', { class: 'sub', id: 'form-cambiar-bono' }, h('div', { class: 'field' }, h('label', {}, 'Desde (siempre el día 1 de un mes)'), d),
           h('div', { class: 'field' }, h('label', {}, 'Monto (mes completo)'), m), h('div', { class: 'field' }, h('label', {}, 'Concepto'), c),
-          b.vigente_desde >= ini && h('p', { class: 'muted' }, `Este bono partió el ${dmy(b.vigente_desde)}: un cambio rige desde el mes siguiente. Si el monto se anotó mal desde el inicio, avisa a Pablo (se corrige por SQL).`),
+          b.vigente_desde >= ini && h('p', { class: 'muted' }, `Este bono partió el ${dmy(b.vigente_desde)}: un cambio rige desde el mes siguiente. Si el monto se anotó mal desde el inicio, puedes eliminar esta versión («Eliminar») y volver a crearla.`),
           efecto, h('button', { class: 'btn sm', onclick: revisar }, 'Guardar cambio'), error, conf));
+      };
+      // 018 (Pablo, 27-dic): eliminar UNA versión creada por error. La versión anterior (mismo concepto, termina el día antes)
+      // vuelve a cubrir sus fechas (deshace el cambio); sin anterior, esas fechas dejan de pagar esta versión. Si rige en meses
+      // ya cerrados, se dice cuáles y se confirma (después hay que volver a cerrar). Queda en «Bonos fijos eliminados».
+      const eliminar = () => {
+        const error = h('div', { class: 'msg err', role: 'alert', hidden: true }), caja = h('div', {}, h('p', { class: 'muted' }, 'Revisando…'));
+        const malo = t => { fill(caja); error.textContent = t; error.hidden = false; aviso(t, true); };
+        fill(acc, h('div', { class: 'sub', id: 'form-eliminar-bono' }, caja, error));
+        const hasta = b.vigente_hasta ? `hasta el ${dmy(b.vigente_hasta)}` : 'sin término';
+        const borrar = async (btn, conCierre) => {
+          btn.disabled = true;
+          try {
+            const d = await ok(sb.rpc('eliminar_bono_fijo', { p_bono: b.id, p_confirmo_cierre: conCierre }));
+            const r = Array.isArray(d) ? d[0] : d;
+            if (!r || r.id !== b.id) throw new Error('la base no devolvió el bono eliminado (no se eliminó)');
+            const texto = `Eliminado: el bono fijo «${b.nombre}» de ${nom(b.trabajador_id)} (${clp(b.monto)} desde el ${dmy(b.vigente_desde)}). `
+              + (r.anterior_id ? `La versión anterior (${clp(r.anterior_monto)}) vuelve a regir ${r.anterior_hasta ? 'hasta el ' + dmy(r.anterior_hasta) : 'sin término'}. ` : '')
+              + 'Queda en «Bonos fijos eliminados».' + (r.meses_cerrados ? ` Regía en meses ya cerrados (${r.meses_cerrados}): hay que volver a cerrarlos en la pestaña Cierre.` : '');
+            avisoBono = { tid: b.trabajador_id, texto, eliminado: true }; aviso(texto, false); await cargar();
+          } catch (e) { btn.disabled = false; malo(msgErr(e)); }
+        };
+        (async () => {
+          const [ant, cie] = await Promise.all([
+            ok(sb.from('bonos_fijos').select('*').eq('trabajador_id', b.trabajador_id).eq('nombre', b.nombre).eq('vigente_hasta', masDias(b.vigente_desde, -1))),
+            ok(sb.from('cierres').select('mes,version').eq('empresa_id', S.empresa.id).gte('mes', b.vigente_desde.slice(0, 7) + '-01').order('mes'))]);
+          if (ant.length > 1) return malo(`Hay ${ant.length} versiones anteriores de este bono que terminan el ${dmy(masDias(b.vigente_desde, -1))}: no se sabe cuál sigue. Avisa a Pablo (se corrige por SQL).`);
+          const a = ant[0], cerrados = [...new Set(cie.filter(c => !b.vigente_hasta || c.mes <= b.vigente_hasta).map(c => mesTxt(c.mes)))];
+          fill(caja, h('div', { class: 'msg aviso', id: 'confirmar-eliminar-bono', role: 'alert' },
+            `Vas a ELIMINAR el bono fijo «${b.nombre}» de ${nom(b.trabajador_id)}: ${clp(b.monto)} desde el ${dmy(b.vigente_desde)} ${hasta}. `
+              + (a ? `La versión anterior (${clp(a.monto)} desde el ${dmy(a.vigente_desde)}) vuelve a regir ${b.vigente_hasta ? 'hasta el ' + dmy(b.vigente_hasta) : 'sin término'}. `
+                   : `No hay una versión anterior que la reemplace: esas fechas dejan de pagar estos ${clp(b.monto)}. `)
+              + 'No se puede deshacer desde la app; queda en el historial.'
+              + (cerrados.length ? ` Ojo: rige en meses ya cerrados (${cerrados.join(', ')}): después hay que volver a cerrarlos.` : '') + ' ¿Confirmas?',
+            h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'btn sm', onclick: e => borrar(e.currentTarget, cerrados.length > 0) }, 'Sí, eliminar'),
+              h('button', { class: 'btn sm sec', onclick: () => fill(acc) }, 'No, volver'))));
+        })().catch(e => malo(msgErr(e)));
       };
       const pe = h('div', { class: 'muted bono-prog' }); progs.set(b.id, pe);
       const av = avisoBono && avisoBono.tid === b.trabajador_id && !avisoBono.visto ? (avisoBono.visto = true, avisoBono) : null;
-      return h('div', { class: 'item', 'data-bono': b.nombre },
+      return h('div', { class: 'item', 'data-bono': b.nombre, 'data-bono-id': b.id },
         h('div', { class: 'row', style: 'margin:4px 0' }, h('span', { class: 'grow' }, `${nom(b.trabajador_id)} · ${b.nombre}`), h('strong', { class: 'monto-mes' }, `${clp(b.monto)} en ${mesTxt(ini)}`)),
         h('div', { class: 'muted' }, `desde ${dmy(b.vigente_desde)}${b.vigente_hasta ? ' hasta ' + dmy(b.vigente_hasta) : ''}${b.prorratea ? '' : ' · sin prorrateo'}`), pe,
         av && h('div', { class: 'msg ok', id: 'aviso-bono', role: 'status' }, av.texto),
-        h('div', { class: 'row' }, h('button', { class: 'btn sm sec', onclick: terminar }, 'Terminar'), h('button', { class: 'btn sm sec', onclick: cambiar }, 'Cambiar monto')), acc);
+        h('div', { class: 'row' }, h('button', { class: 'btn sm sec', onclick: terminar }, 'Terminar'), h('button', { class: 'btn sm sec', onclick: cambiar }, 'Cambiar monto'),
+          h('button', { class: 'btn sm sec', onclick: eliminar }, 'Eliminar')), acc);
     }
     function formMov(trab, ini) {
       const t = h('select', { 'aria-label': 'Persona' }, trab.map(x => h('option', { value: x.id }, x.nombre)));
@@ -954,13 +1015,18 @@
     // 017: corregir anticipos, cuotas, descuentos y bonos variables del mes: solo monto y nota (la persona, el mes y el tipo no
     // cambian). Se confirma antes de guardar y la base guarda el monto anterior (movimientos_historial). Con el mes ya cerrado
     // también se corrige (gerente y admin; la encargada nunca), pero hay que volver a cerrar. El aguinaldo pagado es solo
-    // informativo: no aparece aquí. No hay «eliminar».
+    // informativo: no aparece aquí.
+    // 018 (Pablo, 27-dic): también se ELIMINAN (botón «Eliminar», con confirmación). Lo eliminado queda en el historial
+    // (movimientos_historial, accion 'eliminado') y se ve en «Eliminados este mes». La app comprueba que la base devolvió la fila.
     const TIPO_MOV = { anticipo: 'Anticipo / quincena', cuota_prestamo: 'Cuota de préstamo', descuento: 'Otro descuento', bono: 'Bono variable' };
+    const ART_MOV = { anticipo: 'el anticipo / quincena', cuota_prestamo: 'la cuota de préstamo', descuento: 'el descuento', bono: 'el bono variable' };
     let avisoMov = null;   // { id, texto, cierre }: aviso de la última corrección, junto al movimiento, después de recargar
+    let avisoMovElim = null;   // { texto, cierre }: aviso de la última eliminación (el movimiento ya no está: va arriba de la lista)
     function cardMovimientos(trab, ini) {
       const nom = id => (trab.find(t => t.id === id) || {}).nombre;
       const caja = h('div', {}, h('p', { class: 'muted' }, 'Cargando…'));
       const av = avisoMov; avisoMov = null;
+      const avE = avisoMovElim; avisoMovElim = null;
       (async () => {
         const [movs, cie] = await Promise.all([
           ok(sb.from('movimientos').select('*').eq('mes', ini).in('tipo', Object.keys(TIPO_MOV))),
@@ -969,16 +1035,44 @@
         const lista = movs.filter(x => nom(x.trabajador_id))
           .sort((a, b) => nom(a.trabajador_id).localeCompare(nom(b.trabajador_id), 'es') || orden.indexOf(a.tipo) - orden.indexOf(b.tipo) || a.monto - b.monto);
         const hist = lista.length ? await ok(sb.from('movimientos_historial').select('*').in('movimiento_id', lista.map(x => x.id)).order('cambiado_en')).catch(() => []) : [];
+        // 018: si la columna accion aún no existe (018 sin aplicar), la consulta falla y no se muestra la lista
+        const elim = (await ok(sb.from('movimientos_historial').select('*').eq('mes', ini).eq('accion', 'eliminado').order('cambiado_en')).catch(() => []))
+          .filter(y => nom(y.trabajador_id) && TIPO_MOV[y.tipo]);
         const ver = cie.length ? cie[0].version : null;
-        fill(caja, ver && h('div', { class: 'msg aviso', id: 'movs-cierre' }, `Este mes ya tiene cierre (versión ${ver}). Puedes corregir igual, pero después hay que volver a cerrar el mes en la pestaña Cierre.`),
-          lista.length ? lista.map(x => itemMov(x, nom, ver, hist.filter(y => y.movimiento_id === x.id), av && av.id === x.id ? av : null))
-            : h('p', { class: 'muted' }, 'No hay anticipos, cuotas, descuentos ni bonos variables cargados este mes.'));
+        fill(caja, ver && h('div', { class: 'msg aviso', id: 'movs-cierre' }, `Este mes ya tiene cierre (versión ${ver}). Puedes corregir o eliminar igual, pero después hay que volver a cerrar el mes en la pestaña Cierre.`),
+          avE && h('div', { class: 'msg ' + (avE.cierre ? 'aviso' : 'ok'), id: 'aviso-mov-elim', role: 'status' }, avE.texto),
+          lista.length ? lista.map(x => itemMov(x, nom, ver, hist.filter(y => y.movimiento_id === x.id && y.accion !== 'eliminado'), av && av.id === x.id ? av : null, ini))
+            : h('p', { class: 'muted' }, 'No hay anticipos, cuotas, descuentos ni bonos variables cargados este mes.'),
+          elim.length > 0 && h('details', { id: 'movs-eliminados', style: 'margin-top:10px' }, h('summary', { style: 'min-height:40px;cursor:pointer' }, `Eliminados este mes (${elim.length})`),
+            elim.map(y => h('div', { class: 'muted mov-eliminado' }, `${nom(y.trabajador_id)} · ${TIPO_MOV[y.tipo]} · ${clp(y.monto_anterior)}`
+              + (y.concepto ? ' · ' + y.concepto : '') + (y.nota_anterior ? ' · ' + y.nota_anterior : '') + ` · eliminado el ${dmy(fechaCl(y.cambiado_en))}`))));
       })().catch(e => fill(caja, h('div', { class: 'msg err' }, msgErr(e))));
       return h('div', { class: 'card', id: 'card-movs' }, h('h3', {}, 'Corregir anticipos, cuotas, descuentos y bonos variables'),
-        h('p', { class: 'muted' }, 'Los del mes elegido arriba. Se corrige el monto y la nota; la persona, el mes y el tipo no se cambian. Queda guardado el monto anterior.'), caja);
+        h('p', { class: 'muted' }, 'Los del mes elegido arriba. Se corrige el monto y la nota (la persona, el mes y el tipo no se cambian) o se elimina. Queda guardado lo anterior y lo eliminado.'), caja);
     }
-    function itemMov(x, nom, ver, hist, av) {
+    function itemMov(x, nom, ver, hist, av, ini) {
       const acc = h('div'), quien = nom(x.trabajador_id), tipo = TIPO_MOV[x.tipo].toLowerCase();
+      // 018: eliminar con confirmación; si la base no devuelve la fila borrada, no se eliminó
+      const eliminar = () => {
+        const error = h('div', { class: 'msg err', role: 'alert', hidden: true });
+        const borrar = async btn => {
+          btn.disabled = true;
+          try {
+            const d = await ok(sb.rpc('eliminar_movimiento', { p_id: x.id }));
+            const r = Array.isArray(d) ? d[0] : d;
+            if (!r || r.id !== x.id) throw new Error('la base no devolvió el movimiento eliminado (no se eliminó)');
+            const texto = `Eliminado: ${ART_MOV[x.tipo]} de ${clp(r.monto)} de ${quien}. Queda en «Eliminados este mes».`
+              + (r.cierre_version ? ` Este mes ya estaba cerrado (versión ${r.cierre_version}): hay que volver a cerrar en la pestaña Cierre.` : '');
+            avisoMovElim = { texto, cierre: !!r.cierre_version }; aviso(texto, false); await cargar();
+          } catch (e) { btn.disabled = false; error.textContent = msgErr(e); error.hidden = false; aviso(msgErr(e), true); }
+        };
+        fill(acc, h('div', { class: 'sub form-eliminar-mov' }, h('div', { class: 'msg aviso', id: 'confirmar-eliminar-mov', role: 'alert' },
+          `Vas a ELIMINAR ${ART_MOV[x.tipo]} de ${clp(x.monto)} de ${quien} de ${mesTxt(ini)}` + (x.nota ? ` («${x.nota}»)` : '') + '. No se puede deshacer desde la app; queda en el historial.'
+            + (x.tipo === 'cuota_prestamo' && x.prestamo_id ? ' Su préstamo va a avisar que falta la cuota de este mes.' : '')
+            + (ver ? ` Este mes ya tiene cierre (versión ${ver}): después hay que volver a cerrar.` : '') + ' ¿Confirmas?',
+          h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'btn sm', onclick: e => borrar(e.currentTarget) }, 'Sí, eliminar'),
+            h('button', { class: 'btn sm sec', onclick: () => fill(acc) }, 'No, volver'))), error));
+      };
       const editar = () => {
         const m = h('input', { type: 'number', inputmode: 'numeric', min: 1, value: x.monto, 'aria-label': 'Monto corregido' });
         const n = h('input', { type: 'text', maxlength: 300, value: x.nota || '', 'aria-label': 'Nota corregida' });
@@ -1011,7 +1105,7 @@
       return h('div', { class: 'item mov', 'data-mov': x.id, 'data-persona': quien, 'data-tipo': x.tipo },
         h('div', { class: 'row' }, h('strong', { class: 'grow' }, quien), h('span', { class: 'badge' }, TIPO_MOV[x.tipo])),
         h('div', { class: 'row' }, h('span', { class: 'grow monto-mov' }, clp(x.monto) + (x.tipo === 'bono' ? ' · ' + (x.concepto || 'sin concepto') : '') + (x.nota ? ' · ' + x.nota : '')),
-          h('button', { class: 'btn sm sec', onclick: editar }, 'Editar')),
+          h('button', { class: 'btn sm sec', onclick: editar }, 'Editar'), h('button', { class: 'btn sm sec', onclick: eliminar }, 'Eliminar')),
         hist.map(y => h('div', { class: 'muted hist-mov' }, `Corregido el ${dmy(fechaCl(y.cambiado_en))}: antes ${clp(y.monto_anterior)}`
           + ((y.nota_anterior || '') !== (y.nota_nueva || '') ? ` (nota anterior: «${y.nota_anterior || 'sin nota'}»)` : '') + '.')),
         av && h('div', { class: 'msg ' + (av.cierre ? 'aviso' : 'ok'), id: 'aviso-mov', role: 'status' }, av.texto), acc);

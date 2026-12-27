@@ -26,6 +26,8 @@ h2{font-size:1.05rem;margin:4px 0 10px} h3{margin:0;font-size:1rem}
 .chip[aria-pressed="true"]{background:var(--primary);color:#fff;border-color:var(--primary)}
 .chip.s-ausencia[aria-pressed="true"]{background:var(--bad);border-color:var(--bad)}
 .chip.s-licencia[aria-pressed="true"]{background:var(--warn);border-color:var(--warn)}
+.chip.s-libre[aria-pressed="true"]{background:#475467;border-color:#475467} /* 020: día libre */
+.badge.det-libre{background:#eaecf0;color:#344054}
 .btn{background:var(--primary);color:#fff;border:0;border-radius:12px;padding:12px 16px;min-height:48px;cursor:pointer;font-weight:600}
 .btn.sec{background:#fff;color:var(--primary);border:1.5px solid var(--primary)}
 .btn.sm{min-height:40px;padding:8px 12px}
@@ -101,3 +103,16 @@ tr.det-fila>td{padding:0;text-align:left;white-space:normal;background:#f4f6fa;p
 .det-no-calza{margin:8px 0 0;border:1.5px solid var(--bad)}
 .det-aparte{margin-top:8px;padding:8px 10px;border-radius:10px;background:#fdf0dc;color:#7a3d00}
 .det-aparte.fuera{background:#eef0f4;color:var(--muted)}
+/* 019 (27-dic): la gerencia corrige, elimina y agrega días desde el detalle. Un 0 que se puede tocar va gris (solo para agregar). */
+.det-link.det-cero{color:var(--muted);font-weight:400}
+.det-ed{margin-top:10px;padding-top:8px;border-top:1px dashed var(--line)}
+.det-editor{margin-top:8px}
+.det-regs{list-style:none;padding-left:0}
+.det-reg{padding:6px 0;border-top:1px solid var(--line)} .det-reg:first-child{border-top:0}
+.det-reg-linea{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.det-botones{display:flex;gap:6px}
+.det-accion .sub{margin-top:6px}
+.det-accion .field input[type=text]{width:100%;max-width:360px}
+.det-confirmar{margin-top:8px}
+.det-resultado{margin:0 0 8px}
+.det-eliminados{margin-top:8px} .det-eliminados summary{cursor:pointer;color:var(--muted)}
