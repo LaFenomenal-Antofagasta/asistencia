@@ -449,7 +449,8 @@
           // 022: el feriado se anota con la hora extra incluida; el Resumen resta la extra del mismo día (no se cuenta dos veces)
           { const ex = get(tid, 'hora_extra'), fe = get(tid, 'feriado'), fer = c === 'feriado' ? min : fe && fe.minutos, ext = c === 'hora_extra' ? min : ex && ex.minutos;
             if (fer > 0 && ext > 0 && !(c === 'feriado' && ex && ex.aprobado === false))
-              aviso(`Feriado ${fmtMin(fer).trim()} incluye ${fmtMin(ext).trim()} de hora extra: el Resumen contará ${fmtMin(Math.max(0, fer - ext)).trim()} de feriado y ${fmtMin(ext).trim()} de extra.`, false); }
+              aviso(ext > fer ? `La hora extra (${fmtMin(ext).trim()}) es mayor que el feriado (${fmtMin(fer).trim()}): el Resumen contará ${fmtMin(0)} de feriado y ${fmtMin(ext).trim()} de extra. Revisa que el feriado incluya la hora extra.`
+                : `Feriado ${fmtMin(fer).trim()} incluye ${fmtMin(ext).trim()} de hora extra: el Resumen contará ${fmtMin(fer - ext).trim()} de feriado y ${fmtMin(ext).trim()} de extra.`, false); }
           if (c === 'hora_extra' && min > 120) aviso('Más de 2 horas extra en un día: revisa que sea correcto.', true);
         } else await quitar(tid, c);
         edit = null; await cargar();
